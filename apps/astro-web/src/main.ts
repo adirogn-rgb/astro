@@ -1,89 +1,126 @@
 /**
- * Astro web bootstrap — minimal Three.js WebGL2 setup that verifies the canvas,
- * the workspace package graph and the fixed-timestep loop.
+ * Astro web bootstrap — fullscreen SurfaceView + compact Norwegian HUD.
  */
 import * as THREE from "three";
 import { FixedTimestepLoop } from "@astro/engine-core";
-import { MOBILE_RENDER_BUDGET, DESKTOP_RENDER_BUDGET } from "@astro/engine-render";
-import { mountHud } from "@astro/engine-ui";
-import { createGameInfo } from "@astro/game-astro";
+import { generateWorld } from "@astro/engine-world";
+import { DESKTOP_RENDER_BUDGET, MOBILE_RENDER_BUDGET, SurfaceView, type FrameContext, type ViewportSize } from "@astro/engine-render";
+
+const randomSeed = (): number => (Math.random() * 0xffffffff) >>> 0;
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, parent: HTMLElement, text = ""): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  e.className = cls;
+  if (text) e.textContent = text;
+  parent.appendChild(e);
+  return e;
+}
+
+const fmtHours = (h: number): string => {
+  const hh = Math.floor(h), mm = Math.floor((h - hh) * 60);
+  return String(hh).padStart(2, "0") + ":" + String(mm).padStart(2, "0");
+};
+
+const fmtInt = (n: number): string => Math.round(n).toLocaleString("nb-NO");
 
 function main(): void {
   const canvas = document.querySelector<HTMLCanvasElement>("#astro-canvas");
   const hudRoot = document.querySelector<HTMLElement>("#hud");
   const fallback = document.querySelector<HTMLElement>("#fallback");
-  if (!canvas || !hudRoot) throw new Error("Astro: missing #astro-canvas or #hud");
+  if (!canvas || !hudRoot) throw new Error("Astro: mangler #astro-canvas eller #hud");
 
-  const gl = canvas.getContext("webgl2", { antialias: true, alpha: false });
+  const isMobile = matchMedia("(pointer: coarse)").matches || Math.min(innerWidth, innerHeight) < 600;
+  const budget = isMobile ? MOBILE_RENDER_BUDGET : DESKTOP_RENDER_BUDGET;
+  const gl = canvas.getContext("webgl2", { antialias: !isMobile, alpha: false, powerPreference: "high-performance" });
   if (!gl) {
     canvas.style.display = "none";
     if (fallback) fallback.style.display = "grid";
     return;
   }
-
-  const isMobile = matchMedia("(pointer: coarse)").matches || Math.min(innerWidth, innerHeight) < 600;
-  const budget = isMobile ? MOBILE_RENDER_BUDGET : DESKTOP_RENDER_BUDGET;
-
-  const renderer = new THREE.WebGLRenderer({ canvas, context: gl, antialias: true });
+  const renderer = new THREE.WebGLRenderer({ canvas, context: gl, antialias: !isMobile });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.setPixelRatio(Math.min(Math.max(devicePixelRatio, budget.dprRange[0]), budget.dprRange[1]));
 
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x05070d);
-  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 1000);
-  camera.position.set(6, 5, 8);
-  camera.lookAt(0, 0, 0);
+  const dprFor = (): number => Math.min(2, budget.dprRange[1], Math.max(budget.dprRange[0], devicePixelRatio || 1));
+  const viewport = (): ViewportSize => ({ width: canvas.clientWidth || innerWidth, height: canvas.clientHeight || innerHeight, dpr: dprFor() });
 
-  scene.add(new THREE.HemisphereLight(0xbfd4ff, 0x2a2f3a, 0.8));
-  const sun = new THREE.DirectionalLight(0xffffff, 2.2);
-  sun.position.set(5, 8, 4);
-  scene.add(sun);
+  let seed = randomSeed();
+  const view = new SurfaceView({ world: generateWorld({ seed }), budget, timeOfDayHours: 10 });
+  view.mount(renderer, viewport());
 
-  // Placeholder "planet" so the build visibly renders something.
-  const planet = new THREE.Mesh(
-    new THREE.SphereGeometry(1.6, 48, 32),
-    new THREE.MeshStandardMaterial({ color: 0x3b7dd8, roughness: 0.7 }),
-  );
-  scene.add(planet);
-  const grid = new THREE.GridHelper(20, 20, 0x334466, 0x1c2436);
-  grid.position.y = -2;
-  scene.add(grid);
-
-  const resize = () => {
-    const w = canvas.clientWidth || innerWidth;
-    const h = canvas.clientHeight || innerHeight;
-    renderer.setSize(w, h, false);
-    camera.aspect = w / h;
-    camera.updateProjectionMatrix();
+  const resize = (): void => {
+    const vp = viewport();
+    renderer.setPixelRatio(vp.dpr);
+    renderer.setSize(vp.width, vp.height, false);
+    view.resize(vp);
   };
   addEventListener("resize", resize);
+  addEventListener("orientationchange", resize);
   resize();
 
-  const hud = mountHud(hudRoot);
-  const info = createGameInfo();
-  const loop = new FixedTimestepLoop({ simHz: info.simHz });
-  let simAngle = 0;
-  let prevAngle = 0;
-  let last = performance.now();
-  let fps = 60;
-  let day = 0;
+  // --- HUD (norsk bokmål) ---------------------------------------------------
+  const panel = el("div", "astro-hud", hudRoot);
+  const stats = el("div", "astro-hud-stats", panel);
+  const fpsEl = el("span", "", stats);
+  const callsEl = el("span", "", stats);
+  const triEl = el("span", "", stats);
+  const timeRow = el("label", "astro-hud-row", panel);
+  const timeLabel = el("span", "astro-hud-time", timeRow, "Tid 10:00");
+  const slider = el("input", "astro-hud-slider", timeRow);
+  slider.type = "range"; slider.min = "0"; slider.max = "24"; slider.step = "0.1"; slider.value = "10";
+  slider.setAttribute("aria-label", "Tid på døgnet");
+  const row = el("div", "astro-hud-row", panel);
+  const btn = el("button", "astro-hud-btn", row, "Ny verden (seed)");
+  btn.type = "button";
+  const seedEl = el("span", "astro-hud-seed", row, "Seed " + seed);
 
+  slider.addEventListener("input", () => {
+    const h = Number(slider.value) % 24;
+    view.setTimeOfDay(h);
+    timeLabel.textContent = "Tid " + fmtHours(h);
+  });
+  btn.addEventListener("click", () => {
+    btn.disabled = true;
+    btn.textContent = "Genererer …";
+    // Let the HUD repaint before the (synchronous) generation runs.
+    setTimeout(() => {
+      seed = randomSeed();
+      view.setWorld(generateWorld({ seed }));
+      seedEl.textContent = "Seed " + seed;
+      btn.textContent = "Ny verden (seed)";
+      btn.disabled = false;
+    }, 30);
+  });
+
+  // --- Loop -------------------------------------------------------------------
+  const loop = new FixedTimestepLoop({ simHz: 20 });
+  let last = performance.now();
+  let elapsed = 0;
+  let fps = 60;
+  let hudTimer = 0;
+  const frame = { deltaSeconds: 0, elapsedSeconds: 0, alpha: 0, tick: 0, budget };
   renderer.setAnimationLoop((now: number) => {
     const dt = Math.min((now - last) / 1000, 0.25);
     last = now;
-    fps += ((dt > 0 ? 1 / dt : 60) - fps) * 0.05;
-    loop.advance(dt, (tickDt) => {
-      prevAngle = simAngle;
-      simAngle += tickDt * 0.4;
-    });
-    planet.rotation.y = prevAngle + (simAngle - prevAngle) * loop.alpha;
-    renderer.render(scene, camera);
-    day = Math.floor(loop.tick / info.simHz);
-    hud.update({ clock: { day, year: 0, timeScale: 1 }, fps });
+    elapsed += dt;
+    if (dt > 0) fps += (1 / dt - fps) * 0.08;
+    loop.advance(dt, () => {});
+    frame.deltaSeconds = dt; frame.elapsedSeconds = elapsed; frame.alpha = loop.alpha; frame.tick = loop.tick;
+    const ctx = frame as FrameContext;
+    view.update(ctx);
+    view.render(renderer, ctx);
+    hudTimer += dt;
+    if (hudTimer > 0.25) {
+      hudTimer = 0;
+      const s = view.getStats();
+      fpsEl.textContent = Math.round(fps) + " FPS";
+      callsEl.textContent = "Tegnekall " + s.drawCalls;
+      triEl.textContent = "Triangler " + fmtInt(s.triangles);
+      callsEl.classList.toggle("warn", s.drawCalls >= budget.maxDrawCalls);
+    }
   });
 
-  console.info(`[astro] WebGL2 ready — ${info.name}, chunks ${info.chunkSize}×${info.chunkSize}, ${budget.tier} budget`);
+  console.info("[astro] SurfaceView klar — seed " + seed + ", " + budget.tier + "-budsjett");
 }
 
 main();

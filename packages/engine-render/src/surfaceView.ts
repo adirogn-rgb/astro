@@ -1,0 +1,258 @@
+/**
+ * SurfaceView — the 3D terrain surface scene (implements SceneView).
+ *
+ * Integrates:
+ * - TerrainChunkRenderer (BatchedMesh, per-chunk frustum culling + 3 LODs with skirts)
+ * - WaterSurfaces (ocean plane + lakes/rivers), Vegetation (2 InstancedMeshes)
+ * - TerrainMaterial / WaterMaterial / FoliageMaterial from ./materials
+ * - createAtmosphereSystem (sky dome, sun/moon, fog, day-night) from ./atmosphere
+ * Every integration has a safe fallback so the view always renders.
+ */
+import * as THREE from "three";
+import { asZoneId } from "@astro/engine-core";
+import type { GeneratedWorld } from "@astro/engine-world";
+import type { FrameContext, RenderBudget, SceneView, ViewportSize } from "./types.js";
+import * as materials from "./materials/index.js";
+import * as atmosphere from "./atmosphere/index.js";
+import { TerrainChunkRenderer } from "./terrainRenderer.js";
+import { WaterSurfaces } from "./water.js";
+import { Vegetation } from "./vegetation.js";
+import { CameraRig } from "./cameraRig.js";
+
+export interface SurfaceViewOptions {
+  world: GeneratedWorld;
+  budget: RenderBudget;
+  /** Initial time of day in hours [0, 24). Default 10. */
+  timeOfDayHours?: number;
+  /** Element receiving camera input. Default: the renderer canvas. */
+  inputElement?: HTMLElement;
+}
+
+export interface SurfaceStats {
+  drawCalls: number;
+  triangles: number;
+  /** Chunks in the world. */
+  activeChunks: number;
+  /** Chunks passing frustum culling. */
+  visibleChunks: number;
+  lodCounts: readonly [number, number, number];
+  visibleInstances: number;
+  pendingDirtyChunks: number;
+  materialsActive: boolean;
+  atmosphereActive: boolean;
+}
+
+export class SurfaceView implements SceneView {
+  readonly id = "surface";
+  readonly zone = asZoneId("earth-surface");
+  readonly scene = new THREE.Scene();
+  readonly camera = new THREE.PerspectiveCamera(50, 1, 0.5, 2000);
+  rig!: CameraRig;
+  private world: GeneratedWorld;
+  private readonly budget: RenderBudget;
+  private renderer: THREE.WebGLRenderer | null = null;
+  private terrainR: TerrainChunkRenderer | null = null;
+  private water: WaterSurfaces | null = null;
+  private veg: Vegetation | null = null;
+  private atmo: atmosphere.AtmosphereSystem | null = null;
+  private fallbackLights: THREE.Group | null = null;
+  private terrainMat: THREE.Material | null = null;
+  private waterMat: THREE.Material | null = null;
+  private trunkMat: THREE.Material | null = null;
+  private crownMat: THREE.Material | null = null;
+  private materialsActive = false;
+  private hours: number;
+  private readonly frustum = new THREE.Frustum();
+  private readonly projView = new THREE.Matrix4();
+  private readonly inputElement: HTMLElement | undefined;
+  private readonly stats: SurfaceStats = {
+    drawCalls: 0, triangles: 0, activeChunks: 0, visibleChunks: 0, lodCounts: [0, 0, 0],
+    visibleInstances: 0, pendingDirtyChunks: 0, materialsActive: false, atmosphereActive: false,
+  };
+
+  constructor(options: SurfaceViewOptions) {
+    this.world = options.world;
+    this.budget = options.budget;
+    this.hours = options.timeOfDayHours ?? 10;
+    this.inputElement = options.inputElement;
+  }
+
+  mount(renderer: THREE.WebGLRenderer, viewport: ViewportSize): void {
+    this.renderer = renderer;
+    this.createMaterials();
+    this.createLighting(renderer);
+    this.buildWorld();
+    this.rig.attach(this.inputElement ?? renderer.domElement);
+    this.resize(viewport);
+  }
+
+  private createMaterials(): void {
+    const palette = materials.palettes.get(materials.DEFAULT_EARTH_PALETTE.id) ?? materials.DEFAULT_EARTH_PALETTE;
+    try {
+      this.terrainMat = materials.createTerrainMaterial(palette, {
+        waterLevel: this.world.terrain.data.seaLevel,
+        snowLine: this.world.heightScale * 0.8,
+        textureScale: 1 / 3,
+      });
+      this.waterMat = materials.createWaterMaterial(palette);
+      this.trunkMat = materials.createFoliageMaterial(palette, { part: "trunk", variant: "broadleaf" });
+      this.crownMat = materials.createFoliageMaterial(palette, { part: "leaf", variant: "broadleaf" });
+      this.materialsActive = true;
+    } catch (err) {
+      console.warn("[astro] materials unavailable, using fallback", err);
+      this.terrainMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
+      this.waterMat = new THREE.MeshStandardMaterial({ color: 0x2a6f9e, transparent: true, opacity: 0.82, roughness: 0.15, metalness: 0.05 });
+      this.trunkMat = new THREE.MeshStandardMaterial({ color: 0x5a3d22, roughness: 1 });
+      this.crownMat = new THREE.MeshStandardMaterial({ color: 0x2f6b2a, roughness: 0.9, flatShading: true });
+      this.materialsActive = false;
+    }
+  }
+
+  private createLighting(renderer: THREE.WebGLRenderer): void {
+    const size = Math.max(this.world.terrain.width, this.world.terrain.depth) * this.world.terrain.data.tileSize;
+    try {
+      this.atmo = atmosphere.createAtmosphereSystem(renderer, this.scene, this.budget, {
+        body: this.world.terrain.body,
+        timeOfDay: this.hours / 24,
+        dayLengthSeconds: 0,
+        viewDistance: 160,
+        shadowExtent: Math.min(160, size * 0.4),
+        skyRadius: 1500,
+      });
+    } catch (err) {
+      console.warn("[astro] atmosphere unavailable, using fallback lighting", err);
+      this.atmo = null;
+      const g = new THREE.Group();
+      g.add(new THREE.HemisphereLight(0xbfd4ff, 0x3a3226, 0.9));
+      const sun = new THREE.DirectionalLight(0xfff1dd, 2.4);
+      sun.position.set(200, 300, 120);
+      g.add(sun);
+      this.scene.add(g);
+      this.scene.background = new THREE.Color(0x87a9d8);
+      this.scene.fog = new THREE.FogExp2(0x9fb8d8, 0.0018);
+      this.fallbackLights = g;
+    }
+  }
+
+  private buildWorld(): void {
+    const t = this.world.terrain;
+    const palette = materials.palettes.get(materials.DEFAULT_EARTH_PALETTE.id);
+    const mobile = this.budget.tier === "mobile";
+    this.terrainR = new TerrainChunkRenderer(t, this.terrainMat!, { lodDistanceScale: mobile ? 0.75 : 1.15, ...(palette ? { palette } : {}) });
+    this.terrainR.mesh.receiveShadow = true;
+    this.terrainR.mesh.castShadow = !mobile;
+    this.water = new WaterSurfaces(t, this.waterMat!);
+    this.veg = new Vegetation(t, this.world.seed, this.trunkMat!, this.crownMat!, mobile ? 2500 : 9000);
+    this.scene.add(this.terrainR.mesh, this.water.group, this.veg.group);
+    const ts = t.data.tileSize;
+    const bounds = { minX: 0, maxX: t.width * ts, minZ: 0, maxZ: t.depth * ts };
+    const center = { x: bounds.maxX / 2, z: bounds.maxZ / 2 };
+    if (!this.rig) {
+      this.rig = new CameraRig({ bounds, heightAt: (x, z) => t.sampleHeight(x / ts, z / ts), maxDistance: t.width * ts * 1.4, initial: { target: center, distance: t.width * ts * 0.65 } });
+    } else {
+      const fresh = new CameraRig({ bounds, heightAt: (x, z) => t.sampleHeight(x / ts, z / ts), maxDistance: t.width * ts * 1.4, initial: { target: center, distance: t.width * ts * 0.65 } });
+      const el = this.inputElement ?? this.renderer?.domElement;
+      this.rig.detach();
+      this.rig = fresh;
+      if (el) this.rig.attach(el);
+    }
+    this.stats.activeChunks = this.terrainR.chunkCount;
+  }
+
+  private disposeWorld(): void {
+    this.terrainR?.dispose();
+    this.water?.dispose();
+    this.veg?.dispose();
+    this.terrainR = null; this.water = null; this.veg = null;
+  }
+
+  /** Replace the world (e.g. "Ny verden") without reloading. */
+  setWorld(world: GeneratedWorld): void {
+    this.world = world;
+    if (!this.renderer) return;
+    this.disposeWorld();
+    if (this.materialsActive && this.terrainMat instanceof materials.TerrainMaterial) {
+      materials.setTerrainWaterLevel(this.terrainMat, world.terrain.data.seaLevel);
+    }
+    this.buildWorld();
+  }
+
+  /** Alias of setWorld. */
+  rebuildWorld(world: GeneratedWorld): void {
+    this.setWorld(world);
+  }
+
+  get currentWorld(): GeneratedWorld { return this.world; }
+
+  /** Time of day in hours [0, 24). */
+  setTimeOfDay(hours: number): void {
+    this.hours = ((hours % 24) + 24) % 24;
+    this.atmo?.setTimeOfDay(this.hours / 24);
+  }
+
+  getTimeOfDay(): number { return this.hours; }
+
+  getStats(): Readonly<SurfaceStats> { return this.stats; }
+
+  update(frame: FrameContext): void {
+    const dt = Math.min(frame.deltaSeconds, 0.1);
+    this.rig.update(dt, this.camera);
+    this.camera.updateMatrixWorld();
+    // Incremental terrain edits within the per-frame budget.
+    const t = this.world.terrain;
+    if (t.dirty.size > 0 && this.terrainR) {
+      let water = false, veg = false;
+      for (const c of t.dirty.drainBudget(frame.budget.chunkRebuildBudgetMs, () => performance.now())) {
+        this.terrainR.rebuildChunk(c.coord.cx, c.coord.cz);
+        water ||= c.flags.water || c.flags.heights;
+        veg ||= c.flags.biomes || c.flags.heights;
+      }
+      if (water) this.water?.rebuild();
+      if (veg) this.veg?.rebuild();
+    }
+    this.projView.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+    this.frustum.setFromProjectionMatrix(this.projView);
+    this.terrainR?.update(this.camera, this.frustum);
+    // Atmosphere + material uniforms.
+    const target = this.rig.state.target;
+    if (this.atmo) {
+      this.atmo.setViewDistance(this.rig.state.distance);
+      this.atmo.update(dt, target);
+      const st = this.atmo.getState();
+      if (this.materialsActive) {
+        if (this.terrainMat instanceof materials.TerrainMaterial) materials.updateTerrainAtmosphere(this.terrainMat, st);
+        if (this.waterMat instanceof materials.WaterMaterial) materials.updateWaterAtmosphere(this.waterMat, st);
+        if (this.crownMat instanceof materials.FoliageMaterial) materials.updateFoliageTime(this.crownMat, frame.elapsedSeconds, st.wind);
+      }
+    }
+    if (this.materialsActive && this.waterMat instanceof materials.WaterMaterial) materials.updateWaterTime(this.waterMat, frame.elapsedSeconds);
+  }
+
+  render(renderer: THREE.WebGLRenderer, _frame: FrameContext): void {
+    renderer.render(this.scene, this.camera);
+    const info = renderer.info.render;
+    const s = this.stats;
+    s.drawCalls = info.calls;
+    s.triangles = info.triangles;
+    s.visibleChunks = this.terrainR?.visibleChunks ?? 0;
+    s.lodCounts = this.terrainR ? [this.terrainR.lodCounts[0], this.terrainR.lodCounts[1], this.terrainR.lodCounts[2]] : [0, 0, 0];
+    s.visibleInstances = this.veg?.count ?? 0;
+    s.pendingDirtyChunks = this.world.terrain.dirty.size;
+    s.materialsActive = this.materialsActive;
+    s.atmosphereActive = this.atmo !== null;
+  }
+
+  resize(viewport: ViewportSize): void {
+    this.camera.aspect = viewport.width / Math.max(1, viewport.height);
+    this.camera.updateProjectionMatrix();
+  }
+
+  dispose(): void {
+    this.rig?.detach();
+    this.disposeWorld();
+    this.atmo?.dispose();
+    this.fallbackLights?.removeFromParent();
+    for (const m of [this.terrainMat, this.waterMat, this.trunkMat, this.crownMat]) m?.dispose();
+    this.renderer = null;
+  }
+}

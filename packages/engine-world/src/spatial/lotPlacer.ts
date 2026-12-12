@@ -99,6 +99,8 @@ export interface DemoSettlementOptions {
   maxBuildSlope?: number;
   /** Max height range inside one lot footprint before grading. Default 1.6. */
   maxLotHeightRange?: number;
+  /** Minimum empty tiles between two BUILDING footprints (garden/yard buffer). Default 2, never below 2. */
+  minBuildingGapTiles?: number;
   grid?: SpatialGridOptions;
   roads?: RoadPlannerOptions;
 }
@@ -121,6 +123,7 @@ export function generateDemoSettlement(
   const lotTarget = options.lotCount ?? 16;
   const maxBuildSlope = options.maxBuildSlope ?? 0.9;
   const maxRange = options.maxLotHeightRange ?? 1.6;
+  const gap = Math.max(2, Math.floor(options.minBuildingGapTiles ?? 2));
   const grid = new SpatialGrid(terrain, options.grid ?? {});
   const original = new Float32Array(grid.heights);
   const planner = new RoadPlanner(grid, options.roads ?? {});
@@ -199,15 +202,15 @@ export function generateDemoSettlement(
     const [bw, bd] = SIZES[type];
     const isFarm = type === "farm";
     const rMin = type === "hall" ? 3.5 : isFarm ? radius * 0.6 : 4;
-    const rMax = type === "hall" ? 5 : isFarm ? radius + 6 : radius;
-    for (let attempt = 0; attempt < 60; attempt++) {
+    const rMax = type === "hall" ? 5.5 : isFarm ? radius + 8 : radius + 3;
+    for (let attempt = 0; attempt < 90; attempt++) {
       const ang = rng.nextFloat() * Math.PI * 2;
       const r = rMin + rng.nextFloat() * (rMax - rMin);
       const swap = rng.chance(0.5);
       const fw = swap ? bd : bw, fd = swap ? bw : bd;
       const cx = C.x + Math.cos(ang) * r, cz = C.z + Math.sin(ang) * r;
       const rect: TileRect = { x: Math.round(cx - (fw - 1) / 2), z: Math.round(cz - (fd - 1) / 2), width: fw, depth: fd };
-      const placed = tryPlaceLot(grid, planner, rect, type, C, lots.length, maxBuildSlope, maxRange, roadEra);
+      const placed = tryPlaceLot(grid, planner, rect, type, C, lots.length, maxBuildSlope, maxRange, roadEra, gap);
       if (!placed) continue;
       const { door, dir } = placed;
       // Soft grading (non-farm lots).
@@ -358,9 +361,10 @@ function scoreSites(grid: SpatialGrid, seaDist: Int32Array, radius: number, maxS
 
 function tryPlaceLot(
   grid: SpatialGrid, planner: RoadPlanner, rect: TileRect, type: BuildingType, C: TileCoord,
-  index: number, maxSlope: number, maxRange: number, roadEra: RoadEra,
+  index: number, maxSlope: number, maxRange: number, roadEra: RoadEra, gap: number,
 ): { door: TileCoord; dir: { dx: number; dz: number } } | null {
   const flag = type === "farm" ? OccupancyFlag.FARM : OccupancyFlag.BUILDING;
+  const isFarm = type === "farm";
   if (!grid.canReserveFootprint(rect, flag)) return null;
   let lo = Infinity, hi = -Infinity;
   for (let z = rect.z; z < rect.z + rect.depth; z++) for (let x = rect.x; x < rect.x + rect.width; x++) {
@@ -369,9 +373,15 @@ function tryPlaceLot(
     lo = Math.min(lo, h); hi = Math.max(hi, h);
   }
   if (hi - lo > maxRange) return null;
-  // 1-tile clearance from other built lots / docks (roads may touch).
+  // Yard buffer: gap (>= 2) empty tiles between BUILDING footprints (Chebyshev), and
+  // 1-tile clearance from farms / docks (and from buildings for farms); roads may touch.
+  const near = isFarm ? 1 : gap;
+  for (let z = rect.z - near; z <= rect.z + rect.depth - 1 + near; z++)
+    for (let x = rect.x - near; x <= rect.x + rect.width - 1 + near; x++) {
+      if (grid.hasFlag(x, z, OccupancyFlag.BUILDING)) return null;
+    }
   for (let z = rect.z - 1; z <= rect.z + rect.depth; z++) for (let x = rect.x - 1; x <= rect.x + rect.width; x++) {
-    if (grid.hasFlag(x, z, OccupancyFlag.BUILDING | OccupancyFlag.FARM | OccupancyFlag.DOCK)) return null;
+    if (grid.hasFlag(x, z, OccupancyFlag.FARM | OccupancyFlag.DOCK)) return null;
   }
   // Door on the side facing the plaza.
   const mx = rect.x + (rect.width - 1) / 2, mz = rect.z + (rect.depth - 1) / 2;
@@ -386,8 +396,11 @@ function tryPlaceLot(
       : { x: rect.x + Math.floor((rect.width - 1) / 2), z: dir.dz > 0 ? rect.z + rect.depth : rect.z - 1 };
     if (!planner.isRoadPassable(door.x, door.z)) continue;
     if (!grid.reserveFootprint(rect, flag, owner)) return null;
+    // Short branch to the nearest existing street (trunk) when close, else straight to the plaza.
+    const nearNet = planner.nearestNetworkTile(door, 10);
+    const target: TileCoord = nearNet && nearNet.cost <= 8 ? nearNet.tile : C;
     planner.markAnchor(door, "endpoint");
-    if (planner.connect(door, C, { era: roadEra })) return { door, dir };
+    if (planner.connect(door, target, { era: roadEra }) || (target !== C && planner.connect(door, C, { era: roadEra }))) return { door, dir };
     planner.unmarkAnchor(door);
     grid.releaseFootprint(rect, flag, owner);
   }

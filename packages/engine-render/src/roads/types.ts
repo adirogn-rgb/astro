@@ -60,7 +60,7 @@ export interface RoadMeshOptions {
   readonly step?: number;
   /** Vertical lift of the paved surface above the terrain (m). Default 0.035. */
   readonly lift?: number;
-  /** Lift of the outer shoulder skirt edge (m). Default 0.012. */
+  /** Lift of the outer shoulder skirt edge (m); negative tucks the feathered edge under the terrain. Default -0.03. */
   readonly shoulderLift?: number;
   readonly defaultWidth?: Partial<Record<RoadEra, number>>;
   readonly shoulderWidth?: Partial<Record<RoadEra, number>>;
@@ -68,7 +68,7 @@ export interface RoadMeshOptions {
   readonly sidewalkWidth?: number;
   /** Junction fillet radius (m). Default: derived from arm widths. */
   readonly filletRadius?: number;
-  /** Length over which the junction mask ramps up in front of a plaza (m). Default 3. */
+  /** Length over which the junction mask ramps up in front of a plaza (m). Default 4. */
   readonly junctionRamp?: number;
   /** Segments of a dead-end half circle. Default 12. */
   readonly capSegments?: number;
@@ -145,6 +145,11 @@ export interface BridgeMeshOptions {
   readonly sidewalkWidth?: number;
   /** Arc-length trims per edge id (e.g. junction setbacks from buildRoadMesh). */
   readonly trims?: ReadonlyMap<string, { readonly start: number; readonly end: number }>;
+  /**
+   * Whole road network (set automatically by buildBridgesMesh / buildRoadNetworkMesh). When given,
+   * the deck follows the exact ground-ribbon spline and shares end tangents at bridgeheads.
+   */
+  readonly network?: RoadNetworkInput;
   readonly roadMaterial?: THREE.Material;
   readonly structureMaterial?: THREE.Material;
   readonly palette?: PaletteConfig;

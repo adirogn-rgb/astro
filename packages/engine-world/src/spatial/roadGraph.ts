@@ -236,7 +236,7 @@ export interface RoadRouteOptions {
   slopeWeight?: number;
   /** Cost per 45° of direction change (anti-zigzag). Default 0.6. Turns > 90° are forbidden. */
   turnPenalty?: number;
-  /** Cost multiplier on tiles that already carry ROAD (streets merge). Default 0.55. */
+  /** Cost multiplier on tiles that already carry ROAD (streets merge). Default 0.45. */
   roadReuseFactor?: number;
   /** Max water tiles a (straight, axis-aligned) bridge may span. Default 6. 0 disables bridges. */
   maxBridgeTiles?: number;
@@ -246,6 +246,14 @@ export interface RoadRouteOptions {
   bridgeFixedCost?: number;
   /** Search window margin in tiles around the from/to bounding box. Default 24. */
   searchMargin?: number;
+  /**
+   * Minimum Euclidean tile distance between water tiles of different bridge spans.
+   * A new bridge whose span is closer than this to an existing BRIDGE tile is forbidden;
+   * routes reuse the existing bridge instead. Default 10. 0 disables the rule.
+   */
+  minBridgeSpacingTiles?: number;
+  /** Cost multiplier per tile when a jump reuses an existing bridge span. Default 0.45. */
+  bridgeReuseFactor?: number;
 }
 
 export interface RoadRoute {
@@ -326,10 +334,12 @@ export class RoadPlanner {
       maxGrade: options.maxGrade ?? 1.0,
       slopeWeight: options.slopeWeight ?? 4,
       turnPenalty: options.turnPenalty ?? 0.6,
-      roadReuseFactor: options.roadReuseFactor ?? 0.55,
+      roadReuseFactor: options.roadReuseFactor ?? 0.45,
       maxBridgeTiles: options.maxBridgeTiles ?? 6,
       bridgeCostFactor: options.bridgeCostFactor ?? 2.5,
       bridgeFixedCost: options.bridgeFixedCost ?? 6,
+      minBridgeSpacingTiles: options.minBridgeSpacingTiles ?? 10,
+      bridgeReuseFactor: options.bridgeReuseFactor ?? 0.45,
       searchMargin: options.searchMargin ?? 24,
       roadOwnerId: options.roadOwnerId ?? 0,
       bridgeClearance: options.bridgeClearance ?? 0.8,
@@ -430,15 +440,25 @@ export class RoadPlanner {
           relax(s, local(nx, nz) * 9 + nd, cost, nx, nz);
         } else if (!diag && o.maxBridgeTiles > 0 && g.isWater(nx, nz)) {
           // Straight bridge jump over k-1 water tiles to the first dry tile.
+          let reuse = true, blocked = false;
           for (let k = 1; k <= o.maxBridgeTiles + 1; k++) {
             const bx = cx + dx * k, bz = cz + dz * k;
             if (!inWin(bx, bz)) break;
             if (g.isWater(bx, bz)) {
-              if (g.hasFlag(bx, bz, BLOCK_ROAD)) break;
+              if (g.hasFlag(bx, bz, BLOCK_ROAD)) { blocked = true; break; }
+              if (!g.hasFlag(bx, bz, OccupancyFlag.BRIDGE)) reuse = false;
               continue;
             }
+            if (blocked) break;
             if (k >= 2 && this.isRoadPassable(bx, bz, o.maxSlope)) {
-              const cost = k * (1 + (k - 1) * 0) * o.bridgeCostFactor + o.bridgeFixedCost + turn;
+              let cost: number;
+              if (reuse) {
+                // Existing bridge: cheap, no fixed cost.
+                cost = k * o.bridgeReuseFactor + turn;
+              } else {
+                if (o.minBridgeSpacingTiles > 0 && this.nearForeignBridge(cx, cz, dx, dz, k, o.minBridgeSpacingTiles)) break;
+                cost = k * o.bridgeCostFactor + o.bridgeFixedCost + turn;
+              }
               relax(s, local(bx, bz) * 9 + nd, cost, bx, bz);
             }
             break;
@@ -525,6 +545,68 @@ export class RoadPlanner {
     const route = this.findPath(from, to, opts);
     if (!route) return null;
     return this.addRoute(route, opts) ? route : null;
+  }
+
+  /** True if any water tile of the jump (cx,cz) -> (cx+dx*k, cz+dz*k) is within spacing of another BRIDGE tile. */
+  private nearForeignBridge(cx: number, cz: number, dx: number, dz: number, k: number, spacing: number): boolean {
+    const g = this.grid;
+    const r = Math.ceil(spacing);
+    const xa = Math.min(cx + dx, cx + dx * (k - 1)), xb = Math.max(cx + dx, cx + dx * (k - 1));
+    const za = Math.min(cz + dz, cz + dz * (k - 1)), zb = Math.max(cz + dz, cz + dz * (k - 1));
+    for (let q = 1; q < k; q++) {
+      const wx = cx + dx * q, wz = cz + dz * q;
+      for (let z = wz - r; z <= wz + r; z++) for (let x = wx - r; x <= wx + r; x++) {
+        if (!g.hasFlag(x, z, OccupancyFlag.BRIDGE)) continue;
+        // Tiles on our own span line (same span) are not "foreign".
+        if (dx !== 0 ? z === wz && x >= xa && x <= xb : x === wx && z >= za && z <= zb) continue;
+        if (Math.hypot(x - wx, z - wz) < spacing) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Closest existing network tile from a start tile, searched over dry, passable
+   * tiles without new bridges (same slope/grade rules, preferring existing roads).
+   * Returns null if none is reachable within roughly maxSteps tiles.
+   */
+  nearestNetworkTile(from: TileCoord, maxSteps = 12, overrides: RoadRouteOptions = {}): { tile: TileCoord; cost: number } | null {
+    const o = { ...this.options, ...stripUndefined(overrides) };
+    const g = this.grid;
+    const fi = g.index(from.x, from.z);
+    if (fi < 0) return null;
+    if (this.links.has(fi)) return { tile: { x: from.x, z: from.z }, cost: 0 };
+    if (!this.isRoadPassable(from.x, from.z, o.maxSlope)) return null;
+    const dist = new Map<number, number>();
+    const heap = new MinHeap();
+    dist.set(fi, 0); heap.push(fi, 0);
+    const limit = maxSteps * 2.2;
+    while (heap.size) {
+      const i = heap.pop();
+      const d0 = dist.get(i)!;
+      if (this.links.has(i)) {
+        const x = i % g.width;
+        return { tile: { x, z: Math.floor(i / g.width) }, cost: d0 };
+      }
+      if (d0 > limit) return null;
+      const cx = i % g.width, cz = Math.floor(i / g.width);
+      for (const [dx, dz] of DIR8) {
+        const nx = cx + dx, nz = cz + dz;
+        if (!this.isRoadPassable(nx, nz, o.maxSlope)) continue;
+        const diag = dx !== 0 && dz !== 0;
+        if (diag) {
+          const a = g.getMask(cx + dx, cz), b = g.getMask(cx, cz + dz);
+          if (((a | b) & (OccupancyFlag.WATER | BLOCK_ROAD)) !== 0) continue;
+        }
+        const len = diag ? Math.SQRT2 : 1;
+        const grade = Math.abs(g.heightAt(nx, nz) - g.heightAt(cx, cz)) / (len * g.tileSize);
+        if (grade > o.maxGrade) continue;
+        const nd = d0 + len * (1 + o.slopeWeight * grade) * (g.hasFlag(nx, nz, OccupancyFlag.ROAD) ? o.roadReuseFactor : 1);
+        const j = g.index(nx, nz);
+        if (nd < (dist.get(j) ?? Infinity) - 1e-9) { dist.set(j, nd); heap.push(j, nd); }
+      }
+    }
+    return null;
   }
 
   private removeNetworkTile(i: number): void {

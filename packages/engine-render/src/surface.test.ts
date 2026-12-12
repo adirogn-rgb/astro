@@ -5,6 +5,7 @@ import { buildChunkGeometryData, chunkIndices, createChunkGeometry, lodIndexCoun
 import { WaterSurfaces } from "./water.js";
 import { Vegetation } from "./vegetation.js";
 import { CameraRig } from "./cameraRig.js";
+import { resolveSettlementFocus } from "./surfaceView.js";
 
 const world = generateWorld({ seed: 77, erosionDroplets: 5000 });
 const t = world.terrain;
@@ -213,6 +214,15 @@ describe("settlement integration (Fase 2B)", () => {
     const cam = new THREE.PerspectiveCamera();
     for (let i = 0; i < 120; i++) rig.update(1 / 30, cam);
     expect(rig.state.distance).toBeCloseTo(near.distance, 0);
+  });
+  it("gives SurfaceView close-up focus comfortable bird's-eye distance above rooftops", () => {
+    const rawNear = settlementFocus(layout, st, true);
+    const overview = resolveSettlementFocus(layout, st, false);
+    const closeUp = resolveSettlementFocus(layout, st, true);
+    expect(closeUp.distance).toBeGreaterThanOrEqual(rawNear.distance * 1.75);
+    expect(closeUp.distance).toBeLessThan(overview.distance);
+    expect(closeUp.pitch).toBeGreaterThanOrEqual(0.6);
+    expect(closeUp.pitch).toBeLessThan(overview.pitch);
   });
 });
 

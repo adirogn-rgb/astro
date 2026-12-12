@@ -87,8 +87,10 @@ export const ROAD_FRAGMENT_COLOR = /* glsl */ `
   float rough;
   if ( era < 0.5 ) {
     // Dirt / gravel track: warm, organic, two worn wheel ruts and a grassy crown.
-    float rut = exp( -pow( ( lat - hw * 0.42 ) / ( hw * 0.14 ), 2.0 ) );
-    float crown = 1.0 - smoothstep( 0.0, hw * 0.2, lat );
+    // ruts/crown follow the ribbon only; they fade out before plazas/caps (no fan-shaped rings)
+    float trackW = 1.0 - smoothstep( 0.5, 0.97, jm );
+    float rut = exp( -pow( ( lat - hw * 0.42 ) / ( hw * 0.14 ), 2.0 ) ) * trackW;
+    float crown = ( 1.0 - smoothstep( 0.0, hw * 0.2, lat ) ) * trackW;
     col = mix( uRoadDirt, uRoadDirtDark, clamp( nLo.r * 0.8 + rut * 0.35 - 0.2, 0.0, 1.0 ) );
     col = mix( col, uRoadGravel, smoothstep( 0.55, 0.8, nHi.g ) * 0.5 * detail );
     col = mix( col, uRoadShoulder, crown * smoothstep( 0.45, 0.75, nLo.g ) * 0.35 );
@@ -112,7 +114,7 @@ export const ROAD_FRAGMENT_COLOR = /* glsl */ `
     vec3 avg = mix( uRoadCobble, uRoadFlagstone, 0.5 ) * 0.9;
     col = mix( avg, pat, detail );
     rough = mix( uRoadRough.y + 0.08, uRoadRough.y - 0.06 * sId.b, stone * detail );
-    float curb = astroAaStep( hw - 0.24, lat, latAa );
+    float curb = astroAaStep( hw - 0.24, lat, latAa ) * ( 1.0 - astroAaStep( hw + 0.02, lat, latAa ) );
     float curbJ = textureLod( uNoiseTex, vec2( floor( pc.y / 0.7 ) * 0.173, 0.5 ), 0.0 ).g;
     col = mix( col, uRoadCurb * ( 0.9 + 0.2 * curbJ ), curb );
     rough = mix( rough, uRoadRough.w, curb );
@@ -121,7 +123,8 @@ export const ROAD_FRAGMENT_COLOR = /* glsl */ `
     float roadw = hw - sw;
     col = uRoadAsphalt * ( 0.86 + 0.28 * nLo.r ) * mix( 1.0, 0.9 + 0.2 * nHi.g, detail );
     rough = uRoadRough.z + ( nLo.g - 0.5 ) * 0.08;
-    float noJunction = 1.0 - smoothstep( 0.1, 0.45, jm );
+    // centre/edge lines are fully gone before the crosswalk band (jm 0.3..0.85) and the plaza
+    float noJunction = 1.0 - smoothstep( 0.1, 0.22, jm );
     float ratio = uRoadDash.x / max( uRoadDash.y, 1e-3 );
     float fa = fract( along / max( uRoadDash.y, 1e-3 ) );
     float dw = alongAa / max( uRoadDash.y, 1e-3 );
@@ -129,12 +132,12 @@ export const ROAD_FRAGMENT_COLOR = /* glsl */ `
     float center = ( 1.0 - astroAaStep( 0.06, lat, latAa ) ) * dash * noJunction * step( 2.4, roadw );
     float edgeLine = astroBand( lat, roadw - 0.38, roadw - 0.26, latAa ) * ( 1.0 - step( 0.01, sw ) ) * noJunction;
     float cwStripe = astroBand( fract( vAstroRoadUv.x / 0.9 + 0.25 ), 0.1, 0.55, uAa / 0.9 );
-    float crosswalk = astroBand( jm, 0.3, 0.85, jmAa ) * ( 1.0 - astroAaStep( roadw - 0.3, lat, latAa ) ) * cwStripe;
+    float crosswalk = astroBand( jm, 0.3, 0.85, jmAa ) * ( 1.0 - astroAaStep( roadw - 0.3, lat, latAa ) ) * cwStripe * ( 1.0 - plaza );
     float markAmt = max( max( center, edgeLine ), crosswalk ) * uRoadMarkingStrength * mix( 0.6, 1.0, detail ) * ( 0.8 + 0.2 * nHi.r );
     col = mix( col, uRoadMarking, markAmt );
     rough = mix( rough, uRoadRough.w * 0.8, markAmt );
     if ( sw > 0.0 ) {
-      float side = astroAaStep( roadw, lat, latAa );
+      float side = astroAaStep( roadw, lat, latAa ) * ( 1.0 - astroAaStep( hw + 0.02, lat, latAa ) );
       float curbBand = astroBand( lat, roadw, roadw + 0.16, latAa );
       float sj = min( fract( pc.y / 1.2 ), 1.0 - fract( pc.y / 1.2 ) ) * 1.2;
       float slabJ = 1.0 - astroAaStep( 0.012, sj, alongAa + fpx * 0.5 );
@@ -144,12 +147,17 @@ export const ROAD_FRAGMENT_COLOR = /* glsl */ `
       rough = mix( rough, uRoadRough.w, side );
     }
   }
-  // Soft shoulder: earthy tint + alpha fade into the terrain, with organic edge noise.
-  float jitter = ( nHi.r - 0.5 ) * uRoadEdgeNoise * ( era < 0.5 ? 1.6 : 0.6 );
-  float e = shoulder + jitter * min( 1.0, shoulder * 3.0 + ( era < 0.5 ? 0.3 : 0.0 ) );
-  col = mix( col, mix( col, uRoadShoulder, 0.55 ), smoothstep( 0.0, 0.7, shoulder ) );
+  // Soft shoulder: the skirt beyond the paved edge is always warm earth (never curb/sidewalk
+  // white), feathered with noise that is pinned to 0 at both ends so alpha is exactly 1 at the
+  // paved edge and exactly 0 at the outer (terrain-tucked) edge: no hard rim, no floating lip.
+  float skirt = max( smoothstep( 0.0, 0.2, shoulder ), astroAaStep( hw + 0.03, lat, latAa ) );
+  vec3 earth = uRoadShoulder * ( 0.86 + 0.28 * nLo.b ) * mix( 1.0, 0.9 + 0.2 * nHi.g, detail );
+  col = mix( col, earth, skirt * 0.85 );
+  float jitter = ( nHi.r - 0.5 ) * uRoadEdgeNoise * ( era < 0.5 ? 1.6 : 0.8 );
+  float e = clamp( shoulder + jitter * 4.0 * shoulder * ( 1.0 - shoulder ), 0.0, 1.0 );
   diffuseColor.rgb *= col;
-  diffuseColor.a *= 1.0 - smoothstep( 0.08, 0.92, e );
+  diffuseColor.a *= 1.0 - smoothstep( 0.04, 0.96, e );
+  rough = mix( rough, uRoadRough.x, skirt );
   astroRoadRoughness = clamp( rough, 0.04, 1.0 );
 }
 `;
@@ -215,15 +223,17 @@ export class RoadMaterial extends THREE.MeshStandardMaterial {
       uRoadGravel: { value: linearVec3(gravel.albedo) },
       uRoadCobble: { value: linearVec3(cobble.albedo) },
       uRoadFlagstone: { value: linearVec3(flag.albedo) },
-      uRoadCurb: { value: linearVec3(curb.albedo) },
+      // warm, natural stone/concrete: tone the near-white palette entries down so they don't read as
+      // neon white under ACES in full sun
+      uRoadCurb: { value: linearVec3(mixLinear(scaleLinear(curb.albedo, 0.72), dirt.albedo, 0.12)) },
       uRoadAsphalt: { value: linearVec3(asphalt.albedo) },
-      uRoadSidewalk: { value: linearVec3(sidewalk.albedo) },
-      uRoadMarking: { value: linearVec3(marking.albedo) },
+      uRoadSidewalk: { value: linearVec3(mixLinear(scaleLinear(sidewalk.albedo, 0.74), dirt.albedo, 0.1)) },
+      uRoadMarking: { value: linearVec3(mixLinear(scaleLinear(marking.albedo, 0.68), dirt.albedo, 0.06)) },
       uRoadShoulder: { value: linearVec3(mixLinear(dirt.albedo, grass, 0.45)) },
       uRoadRough: { value: new THREE.Vector4(dirt.roughness, cobble.roughness, asphalt.roughness, sidewalk.roughness) },
       uRoadDetailFade: { value: new THREE.Vector2(f0, Math.max(f0 + 1, f1)) },
       uRoadDash: { value: new THREE.Vector2(dash, Math.max(dash + 0.1, period)) },
-      uRoadMarkingStrength: { value: Math.min(1, Math.max(0, options.markingStrength ?? 0.72)) },
+      uRoadMarkingStrength: { value: Math.min(1, Math.max(0, options.markingStrength ?? 0.6)) },
       uRoadEdgeNoise: { value: options.edgeNoise ?? 0.35 },
     };
     this.defines = { ...(this.defines ?? {}), ASTRO_ROAD: "" };
@@ -238,7 +248,7 @@ export class RoadMaterial extends THREE.MeshStandardMaterial {
   }
 
   override customProgramCacheKey(): string {
-    return "astro-road-v1";
+    return "astro-road-v2";
   }
 
   override clone(): this {

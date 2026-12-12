@@ -61,6 +61,26 @@ export interface SurfaceStats {
   era: SettlementEra;
 }
 
+/**
+ * Camera framing for SurfaceView.focusSettlement().
+ * Gives close-up framing ~1.9x more breathing room and a slightly higher oblique
+ * bird's-eye pitch so 3-5 houses, road junctions and bridges sit cleanly in view
+ * instead of clipping near a rooftop.
+ */
+export function resolveSettlementFocus(
+  layout: SettlementLayout,
+  terrain: GeneratedWorld["terrain"],
+  closeUp = false,
+): SettlementFocus {
+  const f = settlementFocus(layout, terrain, closeUp);
+  if (!closeUp) return f;
+  const overview = settlementFocus(layout, terrain, false);
+  const ts = terrain.data.tileSize;
+  const distance = Math.min(overview.distance * 0.72, Math.max(22 * ts, f.distance * 1.9));
+  const pitch = Math.max(0.62, Math.min(overview.pitch - 0.1, f.pitch + 0.12));
+  return { ...f, distance, pitch };
+}
+
 export class SurfaceView implements SceneView {
   readonly id = "surface";
   readonly zone = asZoneId("earth-surface");
@@ -204,7 +224,7 @@ export class SurfaceView implements SceneView {
   }
 
   private focusFor(closeUp: boolean): SettlementFocus | null {
-    return this.layout ? settlementFocus(this.layout, this.world.terrain, closeUp) : null;
+    return this.layout ? resolveSettlementFocus(this.layout, this.world.terrain, closeUp) : null;
   }
 
   private updateSettlementStats(): void {

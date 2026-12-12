@@ -61,6 +61,44 @@ function allFacesUp(g: THREE.BufferGeometry): boolean {
   return true;
 }
 
+/** Ribbon triangles (jm < 0.97) must keep one orientation of the (u,v) -> (x,z) map: no fold-over. */
+function ribbonFolds(g: THREE.BufferGeometry): number {
+  const p = g.getAttribute("position"), uv = g.getAttribute("uv"), f = g.getAttribute("aRoadFlags");
+  const idx = g.getIndex()!;
+  let pos = 0, neg = 0;
+  for (let i = 0; i < idx.count; i += 3) {
+    const a = idx.getX(i), b = idx.getX(i + 1), c = idx.getX(i + 2);
+    if (f.getX(a) >= 0.97 || f.getX(b) >= 0.97 || f.getX(c) >= 0.97) continue;
+    const axz = (p.getX(b) - p.getX(a)) * (p.getZ(c) - p.getZ(a)) - (p.getZ(b) - p.getZ(a)) * (p.getX(c) - p.getX(a));
+    const auv = (uv.getX(b) - uv.getX(a)) * (uv.getY(c) - uv.getY(a)) - (uv.getY(b) - uv.getY(a)) * (uv.getX(c) - uv.getX(a));
+    if (Math.abs(auv) < 1e-6) continue;
+    if (axz * auv > 0) pos++;
+    else neg++;
+  }
+  return Math.min(pos, neg);
+}
+
+/** Plaza/cap triangles never paint curb/sidewalk by interpolating u across a fan: either fully inside
+ *  the explicit outer band column, or entirely below the sidewalk/curb start. */
+function plazaFanLeaks(g: THREE.BufferGeometry): number {
+  const uv = g.getAttribute("uv"), f = g.getAttribute("aRoadFlags"), era = g.getAttribute("aRoadEra");
+  const idx = g.getIndex()!;
+  let leaks = 0;
+  for (let i = 0; i < idx.count; i += 3) {
+    const v = [idx.getX(i), idx.getX(i + 1), idx.getX(i + 2)];
+    if (v.some((k) => f.getX(k) < 0.999 || f.getY(k) > 0)) continue;
+    const rel = v.map((k) => {
+      const hw = f.getZ(k), sw = f.getW(k), e = era.getX(k);
+      const start = e > 1.5 && sw > 0 ? hw - sw : e > 0.5 ? hw - 0.24 : hw - 0.1;
+      return { u: Math.abs(uv.getX(k)), start, hw };
+    });
+    const inBand = rel.every((r) => r.u >= r.start - 0.35 - 1e-4);
+    const clear = rel.every((r) => r.u < r.start - 0.02);
+    if (!inBand && !clear) leaks++;
+  }
+  return leaks;
+}
+
 function star(era: RoadEra, arms: number): RoadNetworkInput {
   const nodes: RoadNodeInput[] = [{ id: "c", x: 0, z: 0 }];
   const edges = [];
@@ -105,7 +143,7 @@ describe("road ribbons", () => {
       const p = r.geometry.getAttribute("position");
       const f = r.geometry.getAttribute("aRoadFlags");
       for (let i = 0; i < p.count; i += 7) {
-        const lift = f.getY(i) > 0.5 ? 0.012 : 0.035;
+        const lift = f.getY(i) > 0.5 ? -0.03 : 0.035;
         if (f.getY(i) === 0 || f.getY(i) === 1) expect(p.getY(i) - hilly(p.getX(i), p.getZ(i))).toBeCloseTo(lift, 5);
       }
       // arc length increases along ribbons
@@ -279,12 +317,174 @@ describe("bridges", () => {
   });
 });
 
+describe("M2 polish: junction slivers, folds, shoulders & bridgeheads", () => {
+  for (const era of ERAS) {
+    it("tight L-bends and hairpins never fold inner-bend vertices (" + era + ")", () => {
+      const net: RoadNetworkInput = {
+        nodes: [
+          { id: "a", x: 0, z: 0 }, { id: "b", x: 14, z: 0 }, { id: "c", x: 14, z: 14 },
+          { id: "d", x: 40, z: 0 }, { id: "e", x: 40, z: 3 },
+        ],
+        edges: [
+          { id: "ab", from: "a", to: "b", era }, { id: "bc", from: "b", to: "c", era },
+          { id: "hp", from: "d", to: "e", era, controlPoints: [{ x: 52, z: -2 }, { x: 54, z: 2 }, { x: 52, z: 5 }] },
+        ],
+      };
+      const r = buildRoadMesh(net, hilly, { material: createRoadMaterial(undefined, { textures }) });
+      checkGeometry(r.geometry);
+      expect(ribbonFolds(r.geometry)).toBe(0);
+      r.dispose();
+    });
+
+    it("sharp-angle (26 deg) Y- and X-junctions stay clean: no folds, no fan-interpolated curb slivers (" + era + ")", () => {
+      for (const angles of [[0, 0.45, Math.PI], [0, 0.45, Math.PI, Math.PI * 1.5]]) {
+        const nodes: RoadNodeInput[] = [{ id: "c", x: 0, z: 0 }];
+        const edges = angles.map((a, i) => {
+          nodes.push({ id: "n" + i, x: Math.cos(a) * 40, z: Math.sin(a) * 40 });
+          return { id: "e" + i, from: "c", to: "n" + i, era };
+        });
+        const r = buildRoadMesh({ nodes, edges }, hilly, { material: createRoadMaterial(undefined, { textures }) });
+        checkGeometry(r.geometry);
+        expect(allFacesUp(r.geometry)).toBe(true);
+        expect(ribbonFolds(r.geometry)).toBe(0);
+        expect(plazaFanLeaks(r.geometry)).toBe(0);
+        expect(r.stats.junctionCount).toBe(1);
+        // acute pair gets a longer setback than the straight-through arm
+        const sb = new Map(r.junctions[0]!.setbacks.map((s) => [s.edgeId, s.setback]));
+        expect(sb.get("e1")!).toBeGreaterThan(sb.get("e2")!);
+        r.dispose();
+      }
+    });
+  }
+
+  it("T/X junctions: no fan-interpolated curb/sidewalk inside plazas; markings ramp out before the plaza", () => {
+    for (const net of [T_NET("asphalt"), star("asphalt", 4), T_NET("cobble")]) {
+      const r = buildRoadMesh(net, flat);
+      expect(plazaFanLeaks(r.geometry)).toBe(0);
+      const f = r.geometry.getAttribute("aRoadFlags");
+      const uv = r.geometry.getAttribute("uv");
+      const p = r.geometry.getAttribute("position");
+      const j = r.junctions[0]!;
+      for (let i = 0; i < f.count; i++) {
+        const jm = f.getX(i);
+        if (jm >= 0.97 || Math.abs(uv.getX(i)) > 1e-6) continue;
+        const dist = Math.hypot(p.getX(i) - j.x, p.getZ(i) - j.z);
+        const sb = Math.max(...j.setbacks.map((s) => s.setback));
+        if (dist > sb + 4 + 0.7) expect(jm).toBe(0);
+      }
+      r.dispose();
+    }
+    // shader: centre/edge lines are gone (jm >= 0.22) before the crosswalk band starts (jm 0.3)
+    expect(ROAD_FRAGMENT_COLOR).toContain("noJunction = 1.0 - smoothstep( 0.1, 0.22, jm )");
+    expect(ROAD_FRAGMENT_COLOR).toContain("astroBand( jm, 0.3, 0.85, jmAa )");
+    expect(ROAD_FRAGMENT_COLOR).toContain("* ( 1.0 - plaza )");
+  });
+
+  it("feathered shoulders tuck under the terrain while the paved crown stays above it", () => {
+    for (const era of ERAS) {
+      const r = buildRoadMesh(T_NET(era), hilly);
+      const p = r.geometry.getAttribute("position");
+      const f = r.geometry.getAttribute("aRoadFlags");
+      let outer = 0;
+      for (let i = 0; i < p.count; i++) {
+        const dy = p.getY(i) - hilly(p.getX(i), p.getZ(i));
+        if (f.getY(i) === 1) {
+          outer++;
+          expect(dy).toBeLessThan(-0.02);
+          expect(dy).toBeGreaterThan(-0.045);
+        } else expect(dy).toBeGreaterThan(0.02);
+      }
+      expect(outer).toBeGreaterThan(50);
+      r.dispose();
+    }
+    // alpha is pinned to 0 at the outer edge: the noise term vanishes at shoulder = 1
+    expect(ROAD_FRAGMENT_COLOR).toContain("4.0 * shoulder * ( 1.0 - shoulder )");
+  });
+
+  const crossSlope: HeightSampler = (x, z) => (Math.abs(x) < 8 ? -2 : 0.4) + 0.12 * z + 0.03 * x;
+  const nearest = (g: THREE.BufferGeometry, q: THREE.Vector3): number => {
+    const p = g.getAttribute("position");
+    let best = Infinity;
+    const v = new THREE.Vector3();
+    for (let i = 0; i < p.count; i++) best = Math.min(best, v.fromBufferAttribute(p, i).distanceTo(q));
+    return best;
+  };
+  const deckEndRows = (g: THREE.BufferGeometry): [THREE.Vector3[], THREE.Vector3[]] => {
+    const p = g.getAttribute("position"), uv = g.getAttribute("uv");
+    let maxS = 0;
+    for (let i = 0; i < uv.count; i++) maxS = Math.max(maxS, uv.getY(i));
+    const s0: THREE.Vector3[] = [], s1: THREE.Vector3[] = [];
+    for (let i = 0; i < p.count; i++) {
+      if (uv.getY(i) === 0) s0.push(new THREE.Vector3().fromBufferAttribute(p, i));
+      if (Math.abs(uv.getY(i) - maxS) < 1e-6) s1.push(new THREE.Vector3().fromBufferAttribute(p, i));
+    }
+    return [s0, s1];
+  };
+
+  for (const era of ERAS) {
+    it("degree-2 bridgeheads on a cross slope are seamless (position, height, width, tangent) - " + era, () => {
+      const net: RoadNetworkInput = {
+        nodes: [{ id: "w", x: -40, z: -4 }, { id: "a", x: -14, z: 0 }, { id: "b", x: 14, z: 3 }, { id: "e", x: 40, z: 9 }],
+        edges: [
+          { id: "g1", from: "w", to: "a", era },
+          { id: "br", from: "a", to: "b", era, isBridge: true, controlPoints: [{ x: 0, z: 2.5 }] },
+          { id: "g2", from: "b", to: "e", era },
+        ],
+      };
+      const r = buildRoadNetworkMesh(net, crossSlope, { bridge: { waterLevel: -0.6 } });
+      const deck = r.bridges.bridges[0]!.deckGeometry;
+      const [s0, s1] = deckEndRows(deck);
+      expect(s0.length).toBe(5);
+      expect(s1.length).toBe(5);
+      for (const q of [...s0, ...s1]) expect(nearest(r.roads.geometry, q)).toBeLessThan(2e-3);
+      // the deck end rows themselves are level across (flat bridgehead, the ribbon blends to it)
+      for (const row of [s0, s1]) {
+        const ys = row.map((q) => q.y);
+        expect(Math.max(...ys) - Math.min(...ys)).toBeLessThan(1e-4);
+      }
+      r.dispose();
+    });
+  }
+
+  it("junction-plaza bridgehead: deck end row lands exactly on the plaza mouth", () => {
+    const net: RoadNetworkInput = {
+      nodes: [{ id: "w", x: -40, z: 0 }, { id: "c", x: -14, z: 0 }, { id: "n", x: -14, z: 25 }, { id: "e", x: 14, z: 0 }, { id: "f", x: 40, z: 0 }],
+      edges: [
+        { id: "a", from: "w", to: "c", era: "asphalt" },
+        { id: "b", from: "c", to: "n", era: "asphalt" },
+        { id: "br", from: "c", to: "e", era: "asphalt", isBridge: true },
+        { id: "d", from: "e", to: "f", era: "asphalt" },
+      ],
+    };
+    const r = buildRoadNetworkMesh(net, crossSlope, { bridge: { waterLevel: -0.6 } });
+    const [s0, s1] = deckEndRows(r.bridges.bridges[0]!.deckGeometry);
+    for (const q of [...s0, ...s1]) expect(nearest(r.roads.geometry, q)).toBeLessThan(2e-3);
+    r.dispose();
+  });
+
+  it("warm, toned-down curb / sidewalk / marking colours and a bumped program cache key", () => {
+    const m = createRoadMaterial(undefined, { textures });
+    expect(m.type).toBe("MeshStandardMaterial");
+    expect(m.customProgramCacheKey()).toBe("astro-road-v2");
+    const lum = (v: THREE.Vector3): number => 0.2126 * v.x + 0.7152 * v.y + 0.0722 * v.z;
+    expect(lum(m.astroUniforms.uRoadSidewalk.value)).toBeLessThan(0.45);
+    expect(lum(m.astroUniforms.uRoadCurb.value)).toBeLessThan(0.42);
+    expect(lum(m.astroUniforms.uRoadMarking.value)).toBeLessThan(0.62);
+    for (const k of ["uRoadSidewalk", "uRoadCurb", "uRoadMarking"] as const) {
+      const v = m.astroUniforms[k].value;
+      expect(v.x).toBeGreaterThan(v.z); // warm, not blue-white
+    }
+    expect(countSin(ROAD_FRAGMENT_COLOR) + countSin(ROAD_FRAGMENT_PARS)).toBe(0);
+    m.dispose();
+  });
+});
+
 describe("road materials", () => {
   it("road material keeps MeshStandardMaterial type, patches without sin-hash", () => {
     const m = createRoadMaterial(undefined, { textures });
     expect(m.type).toBe("MeshStandardMaterial");
     expect(m.name).toBe("AstroRoadMaterial");
-    expect(m.customProgramCacheKey()).toBe("astro-road-v1");
+    expect(m.customProgramCacheKey()).toBe("astro-road-v2");
     expect(m.polygonOffset).toBe(true);
     expect(m.polygonOffsetFactor).toBe(-1);
     expect(m.polygonOffsetUnits).toBe(-2);

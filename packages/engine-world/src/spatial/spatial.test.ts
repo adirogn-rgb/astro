@@ -374,3 +374,126 @@ describe("generateDemoSettlement", () => {
     expect(sigs.size).toBeGreaterThan(1);
   });
 });
+
+/** Connected components (8-connected) of BRIDGE tiles = individual bridge spans. */
+function bridgeSpans(g: SpatialGrid): TileCoord[][] {
+  const bt = g.tilesWithFlag(OccupancyFlag.BRIDGE);
+  const key = (t: TileCoord) => t.x + "," + t.z;
+  const set = new Map(bt.map((t) => [key(t), t]));
+  const seen = new Set<string>();
+  const out: TileCoord[][] = [];
+  for (const st of bt) {
+    if (seen.has(key(st))) continue;
+    const comp: TileCoord[] = [];
+    const stack = [st];
+    seen.add(key(st));
+    while (stack.length) {
+      const t = stack.pop()!;
+      comp.push(t);
+      for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+        const n = set.get(t.x + dx + "," + (t.z + dz));
+        if (n && !seen.has(key(n))) { seen.add(key(n)); stack.push(n); }
+      }
+    }
+    out.push(comp);
+  }
+  return out;
+}
+
+function minSpanDistance(spans: TileCoord[][]): number {
+  let m = Infinity;
+  for (let i = 0; i < spans.length; i++) for (let j = i + 1; j < spans.length; j++)
+    for (const a of spans[i]!) for (const b of spans[j]!) m = Math.min(m, Math.hypot(a.x - b.x, a.z - b.z));
+  return m;
+}
+
+describe("polish: building gap and bridge spacing", () => {
+  it("keeps at least 2 empty tiles between BUILDING footprints over several seeds", () => {
+    for (const ws of [1234, 1, 42]) {
+      const w = generateWorld({ seed: ws });
+      for (const seed of [1, 2, 3, 7, 42]) {
+        const L = generateDemoSettlement(w.terrain, seed);
+        const b = L.lots.filter((l) => l.buildingType !== "farm");
+        expect(b.length).toBeGreaterThanOrEqual(8);
+        for (let i = 0; i < b.length; i++) for (let j = i + 1; j < b.length; j++) {
+          const a = b[i]!.footprint, c = b[j]!.footprint;
+          const gapX = Math.max(a.x, c.x) - Math.min(a.x + a.width - 1, c.x + c.width - 1) - 1;
+          const gapZ = Math.max(a.z, c.z) - Math.min(a.z + a.depth - 1, c.z + c.depth - 1) - 1;
+          expect(Math.max(gapX, gapZ), "world " + ws + " seed " + seed + " " + b[i]!.id + "/" + b[j]!.id).toBeGreaterThanOrEqual(2);
+        }
+      }
+    }
+  });
+
+  it("routes several crossings of the same river over one shared main bridge", () => {
+    // River channel x = 30..32 across the whole map.
+    const g = new SpatialGrid(synthTerrain((x) => (x >= 30 && x <= 32 ? -0.6 : 0.5)));
+    const p = new RoadPlanner(g, { searchMargin: 40 });
+    expect(p.options.minBridgeSpacingTiles).toBeGreaterThanOrEqual(9);
+    p.markAnchor({ x: 20, z: 30 });
+    expect(p.connect({ x: 20, z: 30 }, { x: 42, z: 30 })).not.toBeNull();
+    const first = bridgeSpans(g);
+    expect(first.length).toBe(1);
+    // Three further goals on the far bank, offset along the river.
+    for (const z of [24, 36, 27]) {
+      p.markAnchor({ x: 44, z });
+      const r = p.connect({ x: 20, z: 30 }, { x: 44, z });
+      expect(r).not.toBeNull();
+    }
+    // ...and one starting on the far bank going back.
+    p.markAnchor({ x: 40, z: 40 });
+    expect(p.connect({ x: 40, z: 40 }, { x: 18, z: 26 })).not.toBeNull();
+    const spans = bridgeSpans(g);
+    expect(spans.length).toBe(1);
+    expect(minSpanDistance(spans)).toBe(Infinity);
+    // Every bridge tile belongs to the original span.
+    const orig = new Set(first[0]!.map((t) => t.x + "," + t.z));
+    for (const t of spans[0]!) expect(orig.has(t.x + "," + t.z)).toBe(true);
+  });
+
+  it("rejects a new bridge closer than minBridgeSpacingTiles when the existing bridge is unreachable", () => {
+    const river = () => new SpatialGrid(synthTerrain((x) => (x >= 30 && x <= 32 ? -0.6 : 0.5)));
+    // Existing bridge at z = 20, banks sealed off by buildings so it cannot be reused.
+    const setup = (spacing: number) => {
+      const g = river();
+      const p = new RoadPlanner(g, { searchMargin: 40, minBridgeSpacingTiles: spacing });
+      p.markAnchor({ x: 20, z: 20 });
+      expect(p.connect({ x: 20, z: 20 }, { x: 42, z: 20 })).not.toBeNull();
+      for (const z of [17, 23]) {
+        expect(g.reserveFootprint({ x: 0, z, width: 30, depth: 1 }, OccupancyFlag.BUILDING, 5)).toBe(true);
+        expect(g.reserveFootprint({ x: 33, z, width: 31, depth: 1 }, OccupancyFlag.BUILDING, 6)).toBe(true);
+      }
+      return { g, p };
+    };
+    const near = setup(10);
+    const nr = near.p.findPath({ x: 24, z: 25 }, { x: 38, z: 25 })!;
+    expect(nr).not.toBeNull();
+    expect(nr.bridges).toBeGreaterThanOrEqual(1);
+    // The only legal new crossing is at least 10 tiles from the existing bridge (z = 20).
+    for (const t of nr.tiles) if (near.g.isWater(t.x, t.z)) expect(Math.abs(t.z - 20)).toBeGreaterThanOrEqual(10);
+    // Without the spacing rule the same query happily builds a parallel bridge.
+    const off = setup(0);
+    const r = off.p.findPath({ x: 24, z: 25 }, { x: 38, z: 25 });
+    expect(r).not.toBeNull();
+    expect(r!.bridges).toBeGreaterThanOrEqual(1);
+    expect(r!.tiles.some((t) => off.g.isWater(t.x, t.z) && Math.abs(t.z - 20) < 10)).toBe(true);
+    // Far downstream a second bridge is allowed and respects the spacing.
+    const far = setup(10);
+    const fr = far.p.connect({ x: 24, z: 50 }, { x: 38, z: 50 });
+    expect(fr).not.toBeNull();
+    const spans = bridgeSpans(far.g);
+    expect(spans.length).toBe(2);
+    expect(minSpanDistance(spans)).toBeGreaterThanOrEqual(10);
+  });
+
+  it("has no parallel bridges closer than minBridgeSpacingTiles in generateDemoSettlement", () => {
+    for (const ws of [1234, 1, 42]) {
+      const w = generateWorld({ seed: ws });
+      for (const seed of [1, 2, 3, 7, 42]) {
+        const L = generateDemoSettlement(w.terrain, seed);
+        const spans = bridgeSpans(L.grid);
+        if (spans.length > 1) expect(minSpanDistance(spans)).toBeGreaterThanOrEqual(10);
+      }
+    }
+  });
+});

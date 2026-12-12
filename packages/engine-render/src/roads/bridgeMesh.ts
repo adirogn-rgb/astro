@@ -23,7 +23,7 @@ import type {
   RoadNodeInput,
 } from "./types.js";
 import { ArcPolyline, densePolyline, safeHeight, type Vec2 } from "./spline.js";
-import { RoadGeometryBuilder, analyzeNetwork, roadDimensions } from "./roadMesh.js";
+import { RoadGeometryBuilder, analyzeNetwork, degree2Tangent, edgePath, roadDimensions, roadEdgeBand } from "./roadMesh.js";
 import { createBridgeStructureMaterial, createRoadMaterial } from "./roadMaterial.js";
 
 /** One frame of the swept bridge spline. */
@@ -37,8 +37,12 @@ export interface BridgeFrame {
 
 const UP = new THREE.Vector3(0, 1, 0);
 
-/** Up-locked frames: right = normalize(cross(tangent, up)), frameUp = cross(right, tangent). */
-export function buildUpLockedFrames(points: readonly THREE.Vector3[]): BridgeFrame[] {
+/**
+ * Up-locked frames: right = normalize(cross(tangent, up)), frameUp = cross(right, tangent).
+ * Optional horizontal end tangents pin the first/last frame direction (keeping the vertical slope)
+ * so the deck end row is exactly collinear with the adjoining ground road row.
+ */
+export function buildUpLockedFrames(points: readonly THREE.Vector3[], startDir?: Vec2 | null, endDir?: Vec2 | null): BridgeFrame[] {
   const out: BridgeFrame[] = [];
   let s = 0;
   for (let i = 0; i < points.length; i++) {
@@ -48,6 +52,12 @@ export function buildUpLockedFrames(points: readonly THREE.Vector3[]): BridgeFra
     const t = new THREE.Vector3().subVectors(b, a);
     if (t.lengthSq() < 1e-12) t.set(1, 0, 0);
     t.normalize();
+    const pin = i === 0 ? startDir : i === points.length - 1 ? endDir : null;
+    if (pin) {
+      const hl = Math.hypot(t.x, t.z);
+      const pl = Math.hypot(pin.x, pin.z);
+      if (pl > 1e-9 && hl > 1e-6) t.set((pin.x / pl) * hl, t.y, (pin.z / pl) * hl).normalize();
+    }
     const r = new THREE.Vector3().crossVectors(t, UP);
     if (r.lengthSq() < 1e-8) r.set(0, 0, 1);
     r.normalize();
@@ -243,15 +253,36 @@ export function buildBridgeMesh(
   const st = bridgeStyles(palette, era);
 
   // horizontal path
-  const pts: Vec2[] = [{ x: from.x, z: from.z }];
-  for (const c of edge.controlPoints ?? []) if (Number.isFinite(c.x) && Number.isFinite(c.z)) pts.push({ x: c.x, z: c.z });
-  pts.push({ x: to.x, z: to.z });
-  const path = new ArcPolyline(densePolyline(pts, null, null));
+  // Same smooth XZ path as the ground ribbons (incl. degree-2 phantoms) when the network is known,
+  // so the deck end rows coincide with the adjoining ribbon / plaza mouth rows.
+  let path: ArcPolyline;
+  let startDir: Vec2 | null = null, endDir: Vec2 | null = null;
+  const net = options.network ? analyzeNetwork(options.network) : null;
+  if (net && net.nodes.has(edge.from) && net.nodes.has(edge.to) && net.edges.some((e) => e.id === edge.id)) {
+    const self = net.edges.find((e) => e.id === edge.id)!;
+    path = edgePath(self, net.nodes, net.adjacency);
+    const cache = new Map<string, ArcPolyline>([[self.id, path]]);
+    const pathOf = (e: RoadEdgeInput): ArcPolyline => {
+      let p = cache.get(e.id);
+      if (!p) cache.set(e.id, (p = edgePath(e, net.nodes, net.adjacency)));
+      return p;
+    };
+    startDir = degree2Tangent(self, self.from, net.adjacency, pathOf);
+    endDir = degree2Tangent(self, self.to, net.adjacency, pathOf);
+  } else {
+    const pts: Vec2[] = [{ x: from.x, z: from.z }];
+    for (const c of edge.controlPoints ?? []) if (Number.isFinite(c.x) && Number.isFinite(c.z)) pts.push({ x: c.x, z: c.z });
+    pts.push({ x: to.x, z: to.z });
+    path = new ArcPolyline(densePolyline(pts, null, null));
+  }
   const trim = options.trims?.get(edge.id);
   const d0 = Math.min(trim?.start ?? 0, path.length * 0.3);
   const d1 = Math.max(path.length - (trim?.end ?? 0), path.length * 0.7);
   const len = Math.max(0.5, d1 - d0);
   const A = path.pointAt(d0), Bp = path.pointAt(d1);
+  // junction mouths use the smoothed path tangent (same as roadMesh rowAt)
+  if (!startDir) startDir = path.tangentAt(d0);
+  if (!endDir) endDir = path.tangentAt(d1);
   const yA = (d0 === 0 && from.y !== undefined && Number.isFinite(from.y) ? from.y : H(A.x, A.z)) + lift;
   const yB = (d1 >= path.length - 1e-9 && to.y !== undefined && Number.isFinite(to.y) ? to.y : H(Bp.x, Bp.z)) + lift;
   const n = Math.max(4, Math.ceil(len / step));
@@ -280,12 +311,14 @@ export function buildBridgeMesh(
     points.push(new THREE.Vector3(p.x, y, p.z));
     profile.push({ s: len * t, x: p.x, y, z: p.z });
   }
-  const frames = buildUpLockedFrames(points);
+  const frames = buildUpLockedFrames(points, startDir, endDir);
 
   // ---- deck road surface (road material, same attribute layout as ground roads) ----
   const D = new RoadGeometryBuilder();
   const eraIdx = ROAD_ERA_INDEX[era];
-  const cols = [-hw, -hw / 2, 0, hw / 2, hw];
+  // same lateral columns as ground ribbons (no T-vertices at the bridgehead seam)
+  const bandIn = hw - roadEdgeBand(era, hw, dim.sw);
+  const cols = [-hw, -bandIn, 0, bandIn, hw];
   let prevRow: number[] | null = null;
   for (const f of frames) {
     const row = cols.map((r) => {
@@ -501,7 +534,7 @@ export function buildBridgesMesh(network: RoadNetworkInput, heightAt: HeightSamp
   const bridges: BridgeMeshResult[] = [];
   for (const e of edges) {
     if (!e.isBridge) continue;
-    const b = buildBridgeMesh(e, nodes.get(e.from)!, nodes.get(e.to)!, heightAt, { ...options, roadMaterial, structureMaterial });
+    const b = buildBridgeMesh(e, nodes.get(e.from)!, nodes.get(e.to)!, heightAt, { ...options, network, roadMaterial, structureMaterial });
     bridges.push(b);
     group.add(b.group);
   }

@@ -1,0 +1,14 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+*.tsbuildinfo
+
+# Vite / Vitest caches
+.vite/
+coverage/
+
+# Logs & OS
+npm-debug.log*
+.DS_Store

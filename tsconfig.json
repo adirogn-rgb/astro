@@ -1,0 +1,26 @@
+{
+  "files": [],
+  "references": [
+    {
+      "path": "./packages/engine-core"
+    },
+    {
+      "path": "./packages/engine-world"
+    },
+    {
+      "path": "./packages/engine-render"
+    },
+    {
+      "path": "./packages/engine-assets"
+    },
+    {
+      "path": "./packages/engine-ui"
+    },
+    {
+      "path": "./games/astro"
+    },
+    {
+      "path": "./apps/astro-web"
+    }
+  ]
+}

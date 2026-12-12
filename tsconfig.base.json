@@ -1,0 +1,47 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ES2022",
+    "moduleResolution": "bundler",
+    "lib": [
+      "ES2022"
+    ],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "exactOptionalPropertyTypes": true,
+    "forceConsistentCasingInFileNames": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "composite": true,
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true,
+    "paths": {
+      "@astro/engine-core": [
+        "./packages/engine-core/src/index.ts"
+      ],
+      "@astro/engine-world": [
+        "./packages/engine-world/src/index.ts"
+      ],
+      "@astro/engine-render": [
+        "./packages/engine-render/src/index.ts"
+      ],
+      "@astro/engine-render/*": [
+        "./packages/engine-render/src/*"
+      ],
+      "@astro/engine-assets": [
+        "./packages/engine-assets/src/index.ts"
+      ],
+      "@astro/engine-ui": [
+        "./packages/engine-ui/src/index.ts"
+      ],
+      "@astro/game-astro": [
+        "./games/astro/src/index.ts"
+      ]
+    }
+  }
+}

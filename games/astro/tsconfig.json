@@ -1,0 +1,33 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "types": [],
+    "outDir": "./dist",
+    "rootDir": "./src"
+  },
+  "include": [
+    "src"
+  ],
+  "references": [
+    {
+      "path": "../../packages/engine-core"
+    },
+    {
+      "path": "../../packages/engine-world"
+    },
+    {
+      "path": "../../packages/engine-render"
+    },
+    {
+      "path": "../../packages/engine-assets"
+    },
+    {
+      "path": "../../packages/engine-ui"
+    }
+  ]
+}

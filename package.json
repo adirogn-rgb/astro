@@ -1,0 +1,29 @@
+{
+  "name": "astro-engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Astro Engine — modular TypeScript + Three.js + WebGL2 engine and god-game (Milestone 1)",
+  "workspaces": [
+    "packages/*",
+    "games/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @astro/astro-web",
+    "build": "npm run typecheck && npm run build -w @astro/astro-web",
+    "typecheck": "tsc -b tsconfig.json",
+    "test": "vitest run"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.187.0",
+    "three": "^0.187.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  }
+}

@@ -6,9 +6,15 @@
  *   turquoise shallows into deep azure ocean, and drives opacity so the
  *   (sandy) seabed shows through in the shallows.
  * - Animated, noise-modulated shoreline foam bands washing towards the coast.
- * - Two scrolling wave-normal layers from the tileable noise tile (slope field
- *   in B/A), each faded by pixel footprint (fwidth) and camera distance to stop
- *   mobile shimmer; lost detail is moved into roughness instead.
+ * - Three scrolling wave-normal layers from the tileable noise tile (slope field
+ *   in B/A). Each layer is rotated by a non-orthogonal angle (21, 68, 131 deg)
+ *   and scaled by a non-harmonic ratio (1, phi, 0.373), and the sample domain is
+ *   gently warped by a broad, rotated low-frequency sample, so the axis-aligned
+ *   lattice of the tile never lines up into a repeating diamond/grid pattern.
+ *   Slope vectors are rotated back into world space. Each layer is faded by
+ *   pixel footprint (fwidth) and camera distance (faster for fine layers and
+ *   over deep open ocean) to stop mobile shimmer; lost detail is moved into
+ *   roughness instead.
  * - Fresnel sky fallback (when no env map) + soft-clamped specular (no neon clipping).
  *
  * Geometry input: 'aWaterDepth' (float, world units of water above the bed).
@@ -66,6 +72,8 @@ export interface WaterUniforms {
   readonly uDefaultDepth: THREE.IUniform<number>;
   readonly uWaveScale: THREE.IUniform<THREE.Vector2>;
   readonly uWaveDir: THREE.IUniform<THREE.Vector4>;
+  /** Scroll vector (UV tiles per second) of the third, broad wave layer. */
+  readonly uWaveDir3: THREE.IUniform<THREE.Vector2>;
   readonly uWaveStrength: THREE.IUniform<number>;
   readonly uFoamWidth: THREE.IUniform<number>;
   readonly uFoamSpeed: THREE.IUniform<number>;
@@ -121,6 +129,7 @@ uniform float uClarity;
 uniform float uMinOpacity;
 uniform vec2 uWaveScale;
 uniform vec4 uWaveDir;
+uniform vec2 uWaveDir3;
 uniform float uWaveStrength;
 uniform float uFoamWidth;
 uniform float uFoamSpeed;
@@ -148,16 +157,48 @@ float astroDepth = max( vAstroDepth, 0.0 );
 float astroDetail = 1.0 - smoothstep( uDetailFade.x, uDetailFade.y, astroDist );
 
 // --- Distance/footprint-filtered wave normals (slope field in noise B/A)
+// Rotations (uv = R * p): 21 deg, 68 deg, 131 deg. Columns: (c, s), (-s, c).
+const mat2 astroRot1 = mat2( 0.933580, 0.358368, -0.358368, 0.933580 );
+const mat2 astroRot2 = mat2( 0.374607, 0.927184, -0.927184, 0.374607 );
+const mat2 astroRot3 = mat2( -0.656059, 0.754710, -0.754710, -0.656059 );
+// 35 deg rotation for the broad domain-warp lookup.
+const mat2 astroRotW = mat2( 0.819152, 0.573576, -0.573576, 0.819152 );
+
 vec2 astroFw = fwidth( astroP.xz );
 float astroFoot = max( astroFw.x, astroFw.y );
-float astroA1 = ( 1.0 - smoothstep( 0.012, 0.07, astroFoot * uWaveScale.x ) ) * astroDetail;
-float astroA2 = ( 1.0 - smoothstep( 0.012, 0.07, astroFoot * uWaveScale.y ) ) * astroDetail;
-vec2 astroD1 = texture2D( uNoiseTex, astroP.xz * uWaveScale.x + uWaveDir.xy * uTime ).ba * 2.0 - 1.0;
-vec2 astroD2 = texture2D( uNoiseTex, astroP.xz * uWaveScale.y + uWaveDir.zw * uTime ).ba * 2.0 - 1.0;
+float astroS1 = uWaveScale.x;
+float astroS2 = uWaveScale.x * 1.618034; // golden ratio: non-harmonic
+float astroS3 = uWaveScale.x * 0.373000; // broad swell, non-harmonic
+
+// Gentle low-frequency domain warp breaks macro periodicity across open ocean.
+vec2 astroWarpN = texture2D( uNoiseTex, astroRotW * ( astroP.xz * astroS3 * 0.31 ) + vec2( 0.37, 0.61 ) ).rg - 0.5;
+vec2 astroPw = astroP.xz + astroWarpN * ( 0.42 / max( astroS1, 1e-4 ) );
+
+float astroDeep = smoothstep( 1.5, 9.0, astroDepth );
+// Distance fade: starts earlier over deep open ocean and for finer layers.
+float astroFadeStart = mix( uDetailFade.x, uDetailFade.x * 0.55, astroDeep );
+float astroFadeEnd = mix( uDetailFade.y, uDetailFade.y * 0.7, astroDeep );
+float astroFar = smoothstep( astroFadeStart, astroFadeEnd, astroDist );
+float astroA1 = ( 1.0 - smoothstep( 0.012, 0.07, astroFoot * astroS1 ) ) * ( 1.0 - astroFar * 0.85 );
+float astroA2 = ( 1.0 - smoothstep( 0.012, 0.07, astroFoot * astroS2 ) ) * ( 1.0 - astroFar );
+float astroA3 = ( 1.0 - smoothstep( 0.012, 0.07, astroFoot * astroS3 ) ) * ( 1.0 - astroFar * 0.45 );
+
+// Sample slopes in texture space and rotate them back to world space (R^T * s).
+vec2 astroT1 = texture2D( uNoiseTex, astroRot1 * ( astroPw * astroS1 ) + uWaveDir.xy * uTime ).ba * 2.0 - 1.0;
+vec2 astroT2 = texture2D( uNoiseTex, astroRot2 * ( astroPw * astroS2 ) + uWaveDir.zw * uTime ).ba * 2.0 - 1.0;
+vec2 astroT3 = texture2D( uNoiseTex, astroRot3 * ( astroPw * astroS3 ) + uWaveDir3 * uTime ).ba * 2.0 - 1.0;
+vec2 astroD1 = vec2( dot( astroRot1[ 0 ], astroT1 ), dot( astroRot1[ 1 ], astroT1 ) );
+vec2 astroD2 = vec2( dot( astroRot2[ 0 ], astroT2 ), dot( astroRot2[ 1 ], astroT2 ) );
+vec2 astroD3 = vec2( dot( astroRot3[ 0 ], astroT3 ), dot( astroRot3[ 1 ], astroT3 ) );
+
 float astroCalm = 0.35 + 0.65 * smoothstep( 0.0, 1.2, astroDepth );
-vec2 astroSlope = ( astroD1 * astroA1 + astroD2 * astroA2 * 0.6 ) * uWaveStrength * astroCalm;
+// Open sea stays calmer and silkier than coastal water.
+float astroOpenCalm = mix( 1.0, 0.7, astroDeep );
+vec2 astroSlope = ( astroD1 * astroA1 * 0.8 + astroD2 * astroA2 * 0.45 + astroD3 * astroA3 * 0.55 )
+  * uWaveStrength * astroCalm * astroOpenCalm;
 vec3 astroWn = normalize( normalize( vAstroWorldNormal ) + vec3( -astroSlope.x, 0.0, -astroSlope.y ) );
-float astroFilterLoss = 1.0 - max( astroA1, astroA2 );
+float astroRetained = ( astroA1 * 0.8 + astroA2 * 0.45 + astroA3 * 0.55 ) / 1.8;
+float astroFilterLoss = clamp( 1.0 - astroRetained * astroOpenCalm, 0.0, 1.0 );
 float astroFres = pow( 1.0 - clamp( dot( astroWn, astroView ), 0.0, 1.0 ), 5.0 );
 
 // --- Beer-Lambert absorption: turquoise shallows -> deep azure
@@ -184,7 +225,7 @@ diffuseColor.a *= max( astroAlpha, astroFoam );
 `;
 
 export const WATER_FRAGMENT_ROUGHNESS = /* glsl */ `
-float roughnessFactor = clamp( roughness + astroFilterLoss * 0.12 + astroFoam * 0.55, 0.02, 1.0 );
+float roughnessFactor = clamp( roughness + astroFilterLoss * 0.16 + astroFoam * 0.55, 0.02, 1.0 );
 `;
 
 export const WATER_FRAGMENT_NORMAL = /* glsl */ `
@@ -256,6 +297,7 @@ export class WaterMaterial extends THREE.MeshStandardMaterial {
       uDefaultDepth: { value: options.defaultDepth ?? 6 },
       uWaveScale: { value: new THREE.Vector2(ws[0], ws[1]) },
       uWaveDir: { value: new THREE.Vector4() },
+      uWaveDir3: { value: new THREE.Vector2() },
       uWaveStrength: { value: options.waveStrength ?? 0.32 },
       uFoamWidth: { value: options.foamWidth ?? 0.9 },
       uFoamSpeed: { value: options.foamSpeed ?? 0.18 },
@@ -270,13 +312,27 @@ export class WaterMaterial extends THREE.MeshStandardMaterial {
     if (options.depthAttribute ?? true) this.defines["ASTRO_WATER_DEPTH_ATTRIBUTE"] = "";
   }
 
-  /** Recompute scroll vectors for the two wave layers from the wind direction. */
+  /**
+   * Recompute scroll vectors for the three wave layers from the wind direction.
+   * Layers drift at non-orthogonal angles relative to the wind (19, -41, 73 deg)
+   * with non-harmonic speed ratios (1, phi, 1/phi) so animated layers never
+   * beat into a checkerboard/diamond lattice. Scroll vectors are expressed in
+   * each layer's rotated UV space.
+   */
   private updateWaveDirections(): void {
     const d = this.windDir;
     const s = this.waveSpeed;
-    // Layer 2 travels ~35 degrees off the wind for a crossed, non-repeating look.
-    const c = 0.819, sn = 0.574;
-    this.astroUniforms.uWaveDir.value.set(d.x * s, d.y * s, (d.x * c - d.y * sn) * s * 1.6, (d.x * sn + d.y * c) * s * 1.6);
+    const rot = (deg: number, speed: number): [number, number] => {
+      const a = (deg * Math.PI) / 180;
+      const c = Math.cos(a), sn = Math.sin(a);
+      return [(d.x * c - d.y * sn) * s * speed, (d.x * sn + d.y * c) * s * speed];
+    };
+    const phi = 1.6180339887;
+    const [x1, z1] = rot(19, 1);
+    const [x2, z2] = rot(-41, phi);
+    const [x3, z3] = rot(73, 1 / phi);
+    this.astroUniforms.uWaveDir.value.set(x1, z1, x2, z2);
+    this.astroUniforms.uWaveDir3.value.set(x3, z3);
   }
 
   /** Change wind direction (XZ, any length) used for wave scrolling. */
@@ -295,7 +351,7 @@ export class WaterMaterial extends THREE.MeshStandardMaterial {
   }
 
   override customProgramCacheKey(): string {
-    return "astro-water-v1" + ((this.options.depthAttribute ?? true) ? "-a" : "-u");
+    return "astro-water-v2" + ((this.options.depthAttribute ?? true) ? "-a" : "-u");
   }
 
   override clone(): this {

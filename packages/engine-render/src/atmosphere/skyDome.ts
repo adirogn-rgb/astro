@@ -27,6 +27,8 @@ uniform vec3 uSunColor;
 uniform vec3 uMoonColor;
 uniform vec3 uGlowColor;
 uniform float uTwilight;
+uniform float uAfterglow;
+uniform float uBlueHour;
 uniform float uNight;
 uniform float uStars;
 uniform float uCloudCover;
@@ -50,12 +52,30 @@ void main() {
   col = mix(col, uHorizon, exp(-up * 16.0) * 0.3);
   col = mix(col, uGround, smoothstep(0.0, -0.2, h));
 
-  // Warm sunrise/sunset glow hugging the horizon on the sun side.
+  // Warm sunrise/sunset glow hugging the horizon on the sun side, continuing
+  // as a rich amber afterglow while the sun is just below the horizon.
   vec2 dxz = normalize(dir.xz + vec2(1e-5));
   vec2 sxz = normalize(uSunDir.xz + vec2(1e-5));
   float az = dot(dxz, sxz) * 0.5 + 0.5;
-  float band = exp(-abs(h - 0.02) * 7.0);
-  col += uGlowColor * (uTwilight * band * az * az * az * 0.85);
+  float glowAmt = max(uTwilight, uAfterglow * 1.05);
+  float band = exp(-abs(h - 0.015) * 5.0);
+  col += uGlowColor * (glowAmt * band * pow(az, 2.4) * 1.1);
+  // Softer, wider amber wash along the whole sun-side horizon.
+  float wide = exp(-max(h, 0.0) * 3.2) * step(-0.05, h);
+  col += uGlowColor * vec3(1.0, 0.9, 0.8) * (glowAmt * wide * az * az * 0.22);
+
+  // Peach / rose transition above the glow, fading into the blue-hour sky.
+  float peachBand = exp(-pow((h - 0.16) * 5.5, 2.0));
+  vec3 peach = vec3(1.0, 0.52, 0.5);
+  col = mix(col, peach * (0.35 + 0.65 * max(col.r, 0.25)), peachBand * glowAmt * (0.25 + 0.35 * az) * 0.55);
+  // Blue hour: upper sky deepens to saturated blue-violet (Earth's shadow rising opposite the sun).
+  float upper = smoothstep(0.12, 0.6, h);
+  vec3 blueViolet = vec3(0.045, 0.07, 0.26);
+  col = mix(col, blueViolet, upper * uBlueHour * 0.45);
+  // Opposite the sun: dusky rose "belt of Venus" just above the horizon during afterglow.
+  float anti = 1.0 - az;
+  float venus = exp(-pow((h - 0.07) * 9.0, 2.0)) * anti * anti;
+  col = mix(col, vec3(0.62, 0.36, 0.5), venus * uAfterglow * 0.35);
 
   // Mie forward-scattering halo (Henyey-Greenstein, g = 0.76).
   float cosA = dot(dir, uSunDir);
@@ -107,6 +127,8 @@ export function createSkyMaterial(envMode = false): THREE.ShaderMaterial {
       uMoonColor: { value: new THREE.Color() },
       uGlowColor: { value: new THREE.Color() },
       uTwilight: { value: 0 },
+      uAfterglow: { value: 0 },
+      uBlueHour: { value: 0 },
       uNight: { value: 0 },
       uStars: { value: 0 },
       uCloudCover: { value: 0 },
@@ -132,6 +154,8 @@ export function applySkyUniforms(material: THREE.ShaderMaterial, e: AtmosphereEv
   setLinear(u["uMoonColor"]!.value, e.moonColor);
   setLinear(u["uGlowColor"]!.value, e.glowColor);
   u["uTwilight"]!.value = e.twilight;
+  u["uAfterglow"]!.value = e.afterglow;
+  u["uBlueHour"]!.value = e.blueHour;
   u["uNight"]!.value = e.night;
   u["uStars"]!.value = e.starVisibility;
   u["uCloudCover"]!.value = e.preset.cloudCover;

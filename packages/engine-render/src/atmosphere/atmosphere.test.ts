@@ -10,6 +10,7 @@ import {
   MAX_MOON_INTENSITY,
   MAX_SUN_INTENSITY,
   createAtmosphereSystem,
+  createSkyMaterial,
   evaluateAtmosphere,
   kelvinToLinearRgb,
   snapToShadowTexel,
@@ -227,5 +228,114 @@ describe("createAtmosphereSystem", () => {
     expect(disposedGeometry).toBe(true);
     expect(() => sys.update(0.1)).not.toThrow();
     expect(() => sys.dispose()).not.toThrow();
+  });
+});
+
+describe("golden hour and sunset window (17:30–18:30 / 05:30–06:30)", () => {
+  const deg = (t: number): number => (evaluateAtmosphere(t).sunElevation * 180) / Math.PI;
+
+  it("keeps 0.25 / 0.75 as geometric sunrise / sunset", () => {
+    expect(Math.abs(deg(0.25))).toBeLessThan(1e-4);
+    expect(Math.abs(deg(0.75))).toBeLessThan(1e-4);
+  });
+
+  it("17:45–18:00 has rich, warm, low golden sunlight (not dimmed to dusk)", () => {
+    for (const t of [0.7396, 0.74, 0.745, 0.75]) {
+      const e = evaluateAtmosphere(t);
+      expect(e.sunIntensity).toBeGreaterThanOrEqual(1.1);
+      expect(e.sunIntensity).toBeLessThanOrEqual(2.0);
+      expect(e.sunKelvin).toBeLessThan(3000);
+      expect(warmth(e.sunColor)).toBeGreaterThan(3);
+      expect(e.goldenHour).toBeGreaterThan(0.9);
+      expect(e.daylight).toBeGreaterThan(0.8);
+      expect(e.night).toBe(0);
+    }
+  });
+
+  it("18:18 (0.7625) is a luminous amber afterglow, clearly not night", () => {
+    const e = evaluateAtmosphere(0.7625);
+    const night = evaluateAtmosphere(0);
+    expect(deg(0.7625)).toBeLessThan(0);
+    expect(deg(0.7625)).toBeGreaterThan(-5);
+    expect(e.afterglow).toBeGreaterThan(0.8);
+    expect(e.night).toBe(0);
+    expect(e.daylight).toBeGreaterThan(0.5);
+    expect(e.hemiIntensity).toBeGreaterThan(0.7);
+    expect(e.envIntensity).toBeGreaterThan(0.6);
+    expect(warmth(e.horizonColor)).toBeGreaterThan(2.5);
+    expect(warmth(e.fogColor)).toBeGreaterThan(1.5);
+    expect(luma(e.horizonColor)).toBeGreaterThan(luma(night.horizonColor) * 8);
+    expect(e.starVisibility).toBe(0);
+  });
+
+  it("18:30 (0.77) still carries warm afterglow light before the blue hour", () => {
+    const e = evaluateAtmosphere(0.77);
+    expect(e.afterglow).toBeGreaterThan(0.6);
+    expect(e.night).toBe(0);
+    expect(e.hemiIntensity).toBeGreaterThan(0.55);
+    expect(warmth(e.horizonColor)).toBeGreaterThan(2);
+    expect(luma(e.horizonColor)).toBeGreaterThan(0.25);
+  });
+
+  it("fades smoothly through blue hour (~18:45–19:00) into night by ~19:40", () => {
+    const a = evaluateAtmosphere(0.77);
+    const b = evaluateAtmosphere(0.78);
+    const c = evaluateAtmosphere(0.82);
+    expect(b.blueHour).toBeGreaterThan(0.7);
+    expect(luma(a.horizonColor)).toBeGreaterThan(luma(b.horizonColor));
+    expect(luma(b.horizonColor)).toBeGreaterThan(luma(c.horizonColor));
+    expect(b.zenithColor[2]).toBeGreaterThan(b.zenithColor[0] * 2); // blue-hour sky stays blue
+    expect(c.night).toBe(1);
+    expect(c.starVisibility).toBeGreaterThan(0.8);
+    // Monotonic, continuous brightness from sunset into night (no sudden drop).
+    let prev = evaluateAtmosphere(0.745);
+    for (let t = 0.75; t <= 0.83; t += 0.005) {
+      const e = evaluateAtmosphere(t);
+      expect(e.hemiIntensity).toBeLessThanOrEqual(prev.hemiIntensity + 1e-6);
+      expect(prev.hemiIntensity - e.hemiIntensity).toBeLessThan(0.12);
+      prev = e;
+    }
+  });
+
+  it("is symmetric between sunrise and sunset", () => {
+    for (const d of [0.01, 0.0125, 0.02, 0.04, 0.07]) {
+      const rise = evaluateAtmosphere(0.25 - d);
+      const set = evaluateAtmosphere(0.75 + d);
+      expect(rise.sunElevation).toBeCloseTo(set.sunElevation, 9);
+      expect(rise.sunIntensity).toBeCloseTo(set.sunIntensity, 9);
+      expect(rise.hemiIntensity).toBeCloseTo(set.hemiIntensity, 9);
+      expect(rise.afterglow).toBeCloseTo(set.afterglow, 9);
+      expect(luma(rise.horizonColor)).toBeCloseTo(luma(set.horizonColor), 9);
+    }
+  });
+
+  it("stays within ACES-safe caps through the sunset window, in all weathers", () => {
+    const weathers: WeatherKind[] = ["clear", "cloudy", "overcast", "rain", "storm", "snow", "fog", "dust-storm"];
+    for (const w of weathers) {
+      for (let t = 0.7; t <= 0.83; t += 0.0025) {
+        const e = evaluateAtmosphere(t, w);
+        expect(e.sunIntensity).toBeLessThanOrEqual(MAX_SUN_INTENSITY);
+        expect(e.hemiIntensity).toBeLessThanOrEqual(MAX_HEMI_INTENSITY);
+        expect(e.envIntensity).toBeLessThanOrEqual(MAX_ENV_INTENSITY);
+        expect(e.sunIntensity + e.hemiIntensity).toBeLessThan(4);
+        for (const c of [...e.horizonColor, ...e.zenithColor, ...e.fogColor, ...e.glowColor, ...e.ambientSkyColor]) {
+          expect(Number.isFinite(c)).toBe(true);
+          expect(c).toBeGreaterThanOrEqual(0);
+          expect(c).toBeLessThanOrEqual(1);
+        }
+      }
+    }
+  });
+
+  it("sky dome shader receives afterglow and blue-hour uniforms", () => {
+    const m = createSkyMaterial(false);
+    expect(m.fragmentShader).toContain("uAfterglow");
+    expect(m.fragmentShader).toContain("uBlueHour");
+    const sys = createAtmosphereSystem(mockRenderer(), new THREE.Scene(), MOBILE_RENDER_BUDGET, { timeOfDay: 0.7625 });
+    const dome = sys.skyDome as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+    expect(dome.material.uniforms["uAfterglow"]!.value).toBeGreaterThan(0.8);
+    expect(sys.getState().timeOfDay).toBeCloseTo(0.7625, 10);
+    sys.dispose();
+    m.dispose();
   });
 });

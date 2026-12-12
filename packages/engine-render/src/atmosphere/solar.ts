@@ -119,10 +119,22 @@ export function kelvinToLinearRgb(kelvin: number): LinearRgb {
   return scaleRgb(lin, 1 / m);
 }
 
+/**
+ * Golden-hour warmth: 1 while the sun is low (below ~3°), 0 once it is above ~15°.
+ * Keeps the sun warm and golden through the whole 17:00–18:00 / 06:00–07:00 window.
+ */
+export function goldenHourForHeight(sunHeight: number): number {
+  return 1 - smoothstep(0.05, 0.26, sunHeight);
+}
+
 /** Correlated colour temperature of direct sunlight for a given sun height (sin of elevation). */
 export function sunKelvinForHeight(sunHeight: number): number {
-  return 1900 + 3900 * smoothstep(-0.02, 0.55, sunHeight);
+  const base = 1900 + 3900 * smoothstep(-0.02, 0.55, sunHeight);
+  // Golden hour pulls the low sun towards warm ~2600–3300 K.
+  return base + (2750 - base) * 0.6 * goldenHourForHeight(sunHeight) * smoothstep(-0.05, 0.0, sunHeight);
 }
+
+const gauss = (x: number, mu: number, sigma: number): number => Math.exp(-((x - mu) * (x - mu)) / (2 * sigma * sigma));
 
 // ---------------------------------------------------------------------------
 // Weather presets (lightweight; full weather simulation lands later)
@@ -159,16 +171,24 @@ export const WEATHER_PRESETS: Readonly<Record<WeatherKind, WeatherPreset>> = {
 const ZENITH_DAY: LinearRgb = [0.075, 0.24, 0.68];
 const HORIZON_DAY: LinearRgb = [0.5, 0.68, 0.9];
 const GROUND_DAY: LinearRgb = [0.26, 0.23, 0.19];
-const ZENITH_TWILIGHT: LinearRgb = [0.1, 0.13, 0.36];
-const HORIZON_TWILIGHT: LinearRgb = [0.95, 0.46, 0.2];
-const GROUND_TWILIGHT: LinearRgb = [0.2, 0.13, 0.09];
+const ZENITH_TWILIGHT: LinearRgb = [0.12, 0.14, 0.4];
+/** Blue-hour zenith: deep but clearly blue (not night-black). */
+const ZENITH_BLUE: LinearRgb = [0.045, 0.075, 0.24];
+const HORIZON_TWILIGHT: LinearRgb = [1.0, 0.5, 0.2];
+/** Afterglow just after sunset: rich amber-peach horizon. */
+const HORIZON_AFTERGLOW: LinearRgb = [0.98, 0.42, 0.24];
+/** Late blue-hour horizon: dusky rose fading into indigo. */
+const HORIZON_DUSK: LinearRgb = [0.3, 0.17, 0.27];
+const GROUND_TWILIGHT: LinearRgb = [0.24, 0.15, 0.09];
 const ZENITH_NIGHT: LinearRgb = [0.004, 0.007, 0.024];
 const HORIZON_NIGHT: LinearRgb = [0.018, 0.026, 0.065];
 const GROUND_NIGHT: LinearRgb = [0.008, 0.01, 0.018];
-const GLOW_TWILIGHT: LinearRgb = [1.0, 0.42, 0.14];
+const GLOW_TWILIGHT: LinearRgb = [1.0, 0.46, 0.14];
+const GLOW_AFTERGLOW: LinearRgb = [1.0, 0.34, 0.2];
 const MOON_COLOR: LinearRgb = [0.62, 0.74, 1.0];
 const FOG_DAY: LinearRgb = [0.56, 0.7, 0.88];
-const FOG_TWILIGHT: LinearRgb = [0.92, 0.62, 0.42];
+const FOG_TWILIGHT: LinearRgb = [0.95, 0.64, 0.4];
+const FOG_AFTERGLOW: LinearRgb = [0.72, 0.44, 0.38];
 const FOG_NIGHT: LinearRgb = [0.025, 0.03, 0.075];
 const OVERCAST_GREY: LinearRgb = [0.42, 0.45, 0.5];
 
@@ -186,6 +206,12 @@ export interface AtmosphereEvaluation {
   readonly daylight: number;
   /** Golden-hour / twilight band strength, peaks with the sun on the horizon. */
   readonly twilight: number;
+  /** Warm low-sun window (~+15° → 0°), 0..1. */
+  readonly goldenHour: number;
+  /** Afterglow just after sunset (0° → ~-7°), 0..1. */
+  readonly afterglow: number;
+  /** Blue hour (~-3° → ~-11°), 0..1. */
+  readonly blueHour: number;
   /** 0 in daylight → 1 in deep night. */
   readonly night: number;
   readonly sunKelvin: number;
@@ -221,27 +247,41 @@ export function evaluateAtmosphere(timeOfDay: number, weather: WeatherKind = "cl
   const moon = moonDirectionAt(t);
   const h = sun.y;
 
-  const daylight = smoothstep(-0.06, 0.28, h);
-  const twilight = Math.exp(-((h - 0.02) * (h - 0.02)) / (2 * 0.085 * 0.085));
-  const night = 1 - smoothstep(-0.26, -0.02, h);
+  // Sky brightness: stays bright through golden hour and fades gradually through
+  // civil twilight, reaching night only around -14° (≈ 19:05 / 04:55).
+  const daylight = smoothstep(-0.25, 0.07, h);
+  const goldenHour = goldenHourForHeight(h);
+  // Sunset/sunrise glow band: broad, centred slightly above the horizon.
+  const twilight = gauss(h, 0.03, 0.12);
+  // Afterglow: the sun is below the horizon but the sky still shines warm.
+  const afterglow = smoothstep(-0.17, -0.06, h) * (1 - smoothstep(-0.025, 0.02, h));
+  const blueHour = smoothstep(-0.215, -0.13, h) * (1 - smoothstep(-0.07, -0.015, h));
+  const night = 1 - smoothstep(-0.27, -0.13, h);
 
   const sunKelvin = sunKelvinForHeight(h);
   const sunColor = kelvinToLinearRgb(sunKelvin);
-  const sunVisible = smoothstep(-0.035, 0.06, h);
-  // Air mass: low sun is weaker; plateau at moderate value for ACES headroom.
-  const sunStrength = 0.45 + 0.55 * smoothstep(0.0, 0.5, h);
+  // Direct sun lingers until the disc is fully below the horizon (~-1.7°).
+  const sunVisible = smoothstep(-0.03, 0.004, h);
+  // Air mass: low sun is weaker but still rich and warm; plateau for ACES headroom.
+  const sunStrength = 0.66 + 0.34 * smoothstep(0.0, 0.5, h);
   const sunIntensity = Math.min(MAX_SUN_INTENSITY, 2.75 * sunVisible * sunStrength * preset.sunDimming);
 
   const moonUp = smoothstep(-0.02, 0.12, moon.y);
   const moonIntensity = Math.min(MAX_MOON_INTENSITY, 0.26 * moonUp * night * (0.55 + 0.45 * preset.sunDimming));
 
-  // Sky colours: night → day, then pull towards warm twilight near the horizon.
-  const twilightPull = twilight * (1 - 0.35 * daylight);
-  let zenith = mixRgb(mixRgb(ZENITH_NIGHT, ZENITH_DAY, daylight), ZENITH_TWILIGHT, twilightPull * 0.55);
-  let horizon = mixRgb(mixRgb(HORIZON_NIGHT, HORIZON_DAY, daylight), HORIZON_TWILIGHT, twilightPull * 0.8);
-  let ground = mixRgb(mixRgb(GROUND_NIGHT, GROUND_DAY, daylight), GROUND_TWILIGHT, twilightPull * 0.6);
-  let fogColor = mixRgb(mixRgb(FOG_NIGHT, FOG_DAY, daylight), FOG_TWILIGHT, twilightPull * 0.75);
-  const glowColor = scaleRgb(GLOW_TWILIGHT, 1 - 0.5 * preset.overcast);
+  // Sky colours: night → day, then pull towards warm twilight near the horizon,
+  // amber afterglow just after sunset, and cool blue-hour zenith afterwards.
+  const warmthMix = Math.max(twilight, afterglow);
+  const twilightPull = twilight * (1 - 0.25 * daylight);
+  let zenith = mixRgb(mixRgb(ZENITH_NIGHT, ZENITH_DAY, daylight), ZENITH_TWILIGHT, twilightPull * 0.6);
+  zenith = mixRgb(zenith, ZENITH_BLUE, blueHour * 0.45 * (1 - night * 0.5));
+  let horizon = mixRgb(mixRgb(HORIZON_NIGHT, HORIZON_DAY, daylight), HORIZON_TWILIGHT, twilightPull * 0.85);
+  horizon = mixRgb(horizon, HORIZON_AFTERGLOW, afterglow * 0.8);
+  horizon = mixRgb(horizon, HORIZON_DUSK, blueHour * (1 - afterglow) * 0.45);
+  let ground = mixRgb(mixRgb(GROUND_NIGHT, GROUND_DAY, daylight), GROUND_TWILIGHT, warmthMix * 0.6);
+  let fogColor = mixRgb(mixRgb(FOG_NIGHT, FOG_DAY, daylight), FOG_TWILIGHT, twilightPull * 0.8);
+  fogColor = mixRgb(fogColor, FOG_AFTERGLOW, afterglow * 0.7);
+  const glowColor = scaleRgb(mixRgb(GLOW_TWILIGHT, GLOW_AFTERGLOW, afterglow), 1 - 0.5 * preset.overcast);
 
   if (preset.overcast > 0) {
     const greyLevel = 0.15 + 0.85 * daylight;
@@ -253,13 +293,19 @@ export function evaluateAtmosphere(timeOfDay: number, weather: WeatherKind = "cl
   }
 
   // Hemisphere ambient: sky-ish from above, warm bounce from below.
-  const ambientSkyColor = mixRgb(zenith, horizon, 0.45);
-  const ambientGroundColor = mixRgb(ground, scaleRgb(sunColor, 0.18 * daylight), 0.3);
-  const hemiIntensity = Math.min(MAX_HEMI_INTENSITY, 0.32 + 0.62 * daylight + 0.12 * twilight);
-  const envIntensity = Math.min(MAX_ENV_INTENSITY, 0.22 + 0.6 * daylight + 0.1 * twilight);
+  // Warm sky fill during golden hour / afterglow so slopes get golden light
+  // against cooler blue-violet shadows (shadow side sees more zenith blue).
+  const warmFill = Math.max(goldenHour * daylight, afterglow);
+  const ambientSkyColor = mixRgb(mixRgb(zenith, horizon, 0.45), mixRgb(horizon, FOG_TWILIGHT, 0.4), 0.35 * warmFill);
+  const ambientGroundColor = mixRgb(ground, scaleRgb(sunColor, 0.18 * daylight), 0.3 + 0.25 * warmFill);
+  const hemiIntensity = Math.min(
+    MAX_HEMI_INTENSITY,
+    0.3 + 0.64 * daylight + 0.1 * twilight + 0.08 * afterglow,
+  );
+  const envIntensity = Math.min(MAX_ENV_INTENSITY, 0.2 + 0.62 * daylight + 0.1 * twilight + 0.06 * afterglow);
 
   const fogFactor = (0.85 + 0.15 * daylight + 0.4 * twilight) * preset.fogMultiplier;
-  const starVisibility = night * (1 - preset.cloudCover);
+  const starVisibility = night * (1 - blueHour * 0.6) * (1 - preset.cloudCover);
 
   return {
     timeOfDay: t,
@@ -268,6 +314,9 @@ export function evaluateAtmosphere(timeOfDay: number, weather: WeatherKind = "cl
     sunElevation: Math.asin(Math.max(-1, Math.min(1, h))),
     daylight,
     twilight,
+    goldenHour,
+    afterglow,
+    blueHour,
     night,
     sunKelvin,
     sunColor,

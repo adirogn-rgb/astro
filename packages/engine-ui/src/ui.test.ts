@@ -369,6 +369,42 @@ describe("SVG-ikoner og designsystem", () => {
 });
 
 // ---------------------------------------------------------------------------
+describe("layout-fikser før publisering", () => {
+  it("gudekreftene har kort mobil-etikett og fullt navn, og fullt navn i title/aria-label", () => {
+    const { container } = setupDom();
+    const hud = mount(container);
+    const root = hud.element as unknown as FakeEl;
+    const shorts: Record<string, string> = { pointer: "Peiker", spawn_humans: "Folk", bless: "Velsign", rain: "Regn", raise_land: "Hev", lower_land: "Senk" };
+    for (const id of GOD_POWER_IDS) {
+      const b = attr(root, "data-power", id) as FakeEl;
+      expect(b.byClass("astro-ui-power-label-full")[0]?.textContent).toBe(GOD_POWER_LABEL_NB[id]);
+      const short = b.byClass("astro-ui-power-label-short")[0];
+      expect(short?.textContent).toBe(shorts[id]);
+      expect(short?.getAttribute("aria-hidden")).toBe("true");
+      expect(b.getAttribute("aria-label")).toContain(GOD_POWER_LABEL_NB[id]);
+      expect(b.title).toContain(GOD_POWER_LABEL_NB[id]);
+    }
+    hud.unmount();
+  });
+
+  it("CSS: ingen orddeling i kraftetiketter, korte etiketter < 480 px, to topprader < 1040 px, bunnfast dokk", () => {
+    const labelRule = ASTRO_HUD_CSS.slice(ASTRO_HUD_CSS.indexOf(".astro-ui-power-label {"));
+    expect(labelRule.slice(0, labelRule.indexOf("}"))).toContain("white-space: nowrap");
+    expect(ASTRO_HUD_CSS).not.toContain("overflow-wrap: anywhere");
+    expect(ASTRO_HUD_CSS).not.toContain("hyphens: auto");
+    expect(ASTRO_HUD_CSS).toContain("@media (max-width: 479px)");
+    expect(ASTRO_HUD_CSS).toMatch(/@media \(max-width: 479px\) \{\s*\.astro-ui-power-label-full \{ display: none; \}/);
+    expect(ASTRO_HUD_CSS).toContain("@media (max-width: 1039px)");
+    expect(ASTRO_HUD_CSS).not.toContain("@media (max-width: 599px) {\n  .astro-ui-top");
+    // Desktop: krønikelisten er et absolutt lag over linjen, dokken forankret nederst.
+    const desktop = ASTRO_HUD_CSS.slice(ASTRO_HUD_CSS.indexOf("@media (min-width: 1100px)"));
+    expect(desktop).toContain("position: absolute");
+    expect(desktop).toContain("bottom: calc(100% + 1px)");
+    expect(desktop).toContain(".astro-ui-powers { align-self: end; }");
+  });
+});
+
+// ---------------------------------------------------------------------------
 describe("createAstroAudio", () => {
   it("er trygg no-op i Node uten AudioContext", async () => {
     expect(typeof (globalThis as { AudioContext?: unknown }).AudioContext).toBe("undefined");

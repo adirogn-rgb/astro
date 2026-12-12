@@ -57,6 +57,16 @@ const SPEED_LABEL_NB: Readonly<Record<HudSpeed, string>> = {
   4: "Firedobbel fart (4×)",
 };
 
+/** Korte, rene bokmål-etiketter for gudekreftene på smale skjermer (< 480 px). */
+const GOD_POWER_SHORT_LABEL_NB: Readonly<Record<GodPowerUiId, string>> = {
+  pointer: "Peiker",
+  spawn_humans: "Folk",
+  bless: "Velsign",
+  rain: "Regn",
+  raise_land: "Hev",
+  lower_land: "Senk",
+};
+
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, parent?: HTMLElement | null, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -355,7 +365,12 @@ export function mountAstroHud(container: HTMLElement, callbacks: AstroHudCallbac
     const b = btn("astro-ui-power astro-ui-ctl", powers);
     b.setAttribute("data-power", id);
     icon(POWER_ICON[id], "astro-ui-power-icon", b);
-    h("span", "astro-ui-power-label", b, GOD_POWER_LABEL_NB[id]);
+    const label = h("span", "astro-ui-power-label", b);
+    // Fullt navn fra 480 px; kort mobil-etikett under 480 px (ren CSS-veksling).
+    // Det fulle navnet står alltid i title/aria-label på knappen.
+    h("span", "astro-ui-power-label-full", label, GOD_POWER_LABEL_NB[id]);
+    const short = h("span", "astro-ui-power-label-short", label, GOD_POWER_SHORT_LABEL_NB[id]);
+    short.setAttribute("aria-hidden", "true");
     const cost = h("span", "astro-ui-power-cost", b);
     b.addEventListener("click", () => {
       if (audio) audio.playPower(id);

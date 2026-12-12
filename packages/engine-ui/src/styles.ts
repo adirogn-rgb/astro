@@ -97,7 +97,7 @@ export const ASTRO_HUD_CSS = `
   box-shadow: var(--aui-spec), var(--aui-shadow);
 }
 @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
-  .astro-ui-panel, .astro-ui-pill, .astro-ui-stats { background-color: var(--aui-glass-solid); }
+  .astro-ui-panel, .astro-ui-pill, .astro-ui-stats, .astro-ui-chronicle-list { background-color: var(--aui-glass-solid); }
   .astro-ui-menu { background-color: var(--aui-glass-solid-strong); }
 }
 
@@ -594,10 +594,18 @@ export const ASTRO_HUD_CSS = `
   font-weight: 650;
   line-height: 1.12;
   text-align: center;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  hyphens: auto;
+  /* Aldri orddeling: etikettene står alltid på én linje. */
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
+  hyphens: manual;
   max-width: 100%;
+}
+/* Kort mobil-etikett under 480 px, fullt navn fra 480 px. */
+.astro-ui-power-label-short { display: none; }
+@media (max-width: 479px) {
+  .astro-ui-power-label-full { display: none; }
+  .astro-ui-power-label-short { display: inline; }
 }
 .astro-ui-power-cost {
   font-size: 10px;
@@ -633,10 +641,11 @@ export const ASTRO_HUD_CSS = `
 @keyframes aui-pop-in { from { opacity: 0; transform: translateY(-6px) scale(0.97); } to { opacity: 1; transform: none; } }
 @keyframes aui-fresh { 0%, 100% { box-shadow: var(--aui-spec), var(--aui-shadow); } 45% { box-shadow: var(--aui-spec), var(--aui-shadow), 0 0 0 1px rgba(243, 206, 136, 0.5), 0 0 26px -4px rgba(229, 181, 103, 0.7); } }
 @keyframes aui-pause-breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.72; } }
+@keyframes aui-drawer-up { from { opacity: 0; transform: translateY(8px) scale(0.98); } to { opacity: 1; transform: none; } }
 @keyframes aui-spin { to { transform: rotate(360deg); } }
 
-/* ---------- Smal skjerm: iPhone Duo sammenbrettet og vanlige telefoner ---------- */
-@media (max-width: 599px) {
+/* ---------- To rader øverst: telefoner, iPhone Duo utbrettet og nettbrett (< 1040 px) ---------- */
+@media (max-width: 1039px) {
   .astro-ui-top {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas: "date right" "res res";
@@ -646,6 +655,10 @@ export const ASTRO_HUD_CSS = `
   .astro-ui-res-pill { padding: 0 10px 0 8px; gap: 5px; }
   .astro-ui-date { min-width: 0; padding-left: 12px; gap: 6px; }
   .astro-ui-date-text { overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+}
+/* Kompakt første rad på smale telefoner. */
+@media (max-width: 599px) {
+  .astro-ui-date-text { font-size: 13px; }
 }
 @media (max-width: 429px) {
   .astro-ui-speed button:not(.is-pause) .astro-ui-speed-icon { display: none; }
@@ -674,20 +687,41 @@ export const ASTRO_HUD_CSS = `
   .astro-ui-power-label { white-space: nowrap; font-size: 11.5px; }
   .astro-ui-power-cost { font-size: 10.5px; }
 }
-@media (min-width: 760px) and (max-width: 979px) {
-  /* Utbrettet iPhone Duo / nettbrett: ressursene får egen rad om nødvendig. */
-  .astro-ui-res-label { display: none; }
-}
+/* Én felles topprad først på bred desktop (>= 1040 px); ressurssporet kan alltid krympe og rulle. */
+.astro-ui-res { min-width: 0; }
 @media (min-width: 1100px) {
   .astro-ui { --aui-safe-r: max(16px, env(safe-area-inset-right, 0px)); --aui-safe-l: max(16px, env(safe-area-inset-left, 0px)); --aui-safe-t: max(14px, env(safe-area-inset-top, 0px)); --aui-safe-b: max(14px, env(safe-area-inset-bottom, 0px)); }
+  /* Bunn-raden har fast høyde = dokken/krønikelinjen. Krønikelisten åpnes oppover
+     som et absolutt lag over linjen, så gudekraft-dokken aldri flytter seg. */
   .astro-ui-bottom {
+    position: relative;
     display: grid;
     grid-template-columns: minmax(260px, 1fr) auto minmax(0, 1fr);
     grid-template-areas: "chron powers .";
     align-items: end;
     gap: 14px;
   }
-  .astro-ui-chronicle { grid-area: chron; justify-self: start; align-self: end; width: min(360px, 100%); max-width: none; }
+  .astro-ui-chronicle { position: relative; grid-area: chron; justify-self: start; align-self: end; align-items: stretch; width: min(360px, 100%); max-width: none; overflow: visible; }
+  .astro-ui-chronicle-list {
+    position: absolute;
+    left: -1px;
+    right: -1px;
+    bottom: calc(100% + 1px);
+    z-index: 1;
+    border: 1px solid var(--aui-edge);
+    border-radius: 18px;
+    background-color: var(--aui-glass-strong);
+    background-image: linear-gradient(180deg, rgba(255, 246, 228, 0.06), rgba(255, 246, 228, 0) 42%);
+    -webkit-backdrop-filter: var(--aui-blur);
+    backdrop-filter: var(--aui-blur);
+    box-shadow: var(--aui-spec), var(--aui-shadow);
+    padding: 8px 14px 6px;
+    transform-origin: bottom left;
+    transition: max-height 420ms var(--aui-ease), opacity 280ms var(--aui-ease), padding 420ms var(--aui-ease), transform 420ms var(--aui-ease), visibility 0s linear 0s;
+  }
+  .astro-ui-chronicle.is-open .astro-ui-chronicle-list { animation: aui-drawer-up 420ms var(--aui-ease) both; }
+  .astro-ui .astro-ui-chronicle-list[hidden] { transform: translateY(8px) scale(0.98); }
+  .astro-ui-powers { align-self: end; }
   .astro-ui-chronicle-list { max-height: min(56vh, 460px); max-height: min(56dvh, 460px); }
   .astro-ui-powers { grid-area: powers; }
   .astro-ui-power-icon { width: 26px; height: 26px; }
@@ -734,7 +768,7 @@ export const ASTRO_HUD_CSS = `
   .astro-ui-chronicle-list { -webkit-mask-image: none; mask-image: none; }
 }
 @media (forced-colors: active) {
-  .astro-ui-panel, .astro-ui-pill, .astro-ui-stats { border: 1px solid CanvasText; background: Canvas; }
+  .astro-ui-panel, .astro-ui-pill, .astro-ui-stats, .astro-ui-chronicle-list { border: 1px solid CanvasText; background: Canvas; }
   .astro-ui-power.is-active, .astro-ui-speed button.is-active, .astro-ui-seg button.is-active, .astro-ui-menu-btn[aria-expanded="true"] {
     forced-color-adjust: none;
     background: Highlight;

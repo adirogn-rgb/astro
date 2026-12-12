@@ -4,6 +4,7 @@ import { defineConfig } from "vite";
 const src = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 
 export default defineConfig({
+  base: "./",
   resolve: {
     alias: [
       { find: /^@astro\/engine-core$/, replacement: src("../../packages/engine-core/src/index.ts") },

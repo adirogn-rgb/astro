@@ -131,8 +131,9 @@ export class FoliageMaterial extends THREE.MeshStandardMaterial {
       vertexColors: options.vertexColors ?? false,
       flatShading: options.flatShading ?? false,
     });
-    this.name = "astro.foliage." + part;
-    this.type = "AstroFoliageMaterial";
+    // Keep Three.js' built-in type ("MeshStandardMaterial"): r187 looks up the built-in
+    // shader/uniforms by material.type, so a custom type breaks shader compilation.
+    this.name = "AstroFoliageMaterial";
     this.palette = palette;
     this.options = options;
     const tex = options.textures ?? getDefaultProceduralTextures();

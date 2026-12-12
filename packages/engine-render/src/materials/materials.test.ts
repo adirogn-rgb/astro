@@ -213,4 +213,23 @@ describe("materials", () => {
     m.dispose();
     trunk.dispose();
   });
+  it("keeps Three.js built-in material.type so r187 compiles the standard PBR shader (regression)", () => {
+    const mats = [
+      createTerrainMaterial(DEFAULT_EARTH_PALETTE, { textures }),
+      createWaterMaterial(DEFAULT_EARTH_PALETTE, { textures }),
+      createFoliageMaterial(DEFAULT_EARTH_PALETTE, { textures }),
+    ];
+    const names = ["AstroTerrainMaterial", "AstroWaterMaterial", "AstroFoliageMaterial"];
+    mats.forEach((m, i) => {
+      expect(m.type).toBe("MeshStandardMaterial");
+      expect(m.name).toBe(names[i]);
+    });
+    const keys = mats.map((m) => m.customProgramCacheKey());
+    expect(new Set(keys).size).toBe(keys.length);
+    for (const k of keys) expect(k).toMatch(/^astro-/);
+    // Custom keys must differ from a plain MeshStandardMaterial key.
+    const plain = new THREE.MeshStandardMaterial().customProgramCacheKey();
+    for (const k of keys) expect(k).not.toBe(plain);
+    mats.forEach((m) => m.dispose());
+  });
 });

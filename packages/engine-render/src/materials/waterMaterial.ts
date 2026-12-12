@@ -230,8 +230,9 @@ export class WaterMaterial extends THREE.MeshStandardMaterial {
       transparent: true,
       depthWrite: true,
     });
-    this.name = "astro.water";
-    this.type = "AstroWaterMaterial";
+    // Keep Three.js' built-in type ("MeshStandardMaterial"): r187 looks up the built-in
+    // shader/uniforms by material.type, so a custom type breaks shader compilation.
+    this.name = "AstroWaterMaterial";
     this.palette = palette;
     this.options = options;
     const tex = options.textures ?? getDefaultProceduralTextures();

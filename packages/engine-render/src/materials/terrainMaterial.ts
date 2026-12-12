@@ -370,8 +370,9 @@ export class TerrainMaterial extends THREE.MeshStandardMaterial {
 
   constructor(palette: PaletteConfig = DEFAULT_EARTH_PALETTE, options: TerrainMaterialOptions = {}) {
     super({ color: 0xffffff, roughness: 1, metalness: 0, flatShading: options.flatShading ?? false });
-    this.name = "astro.terrain";
-    this.type = "AstroTerrainMaterial";
+    // Keep Three.js' built-in type ("MeshStandardMaterial"): r187 looks up the built-in
+    // shader/uniforms by material.type, so a custom type breaks shader compilation.
+    this.name = "AstroTerrainMaterial";
     this.palette = palette;
     this.options = options;
     const tex = options.textures ?? getDefaultProceduralTextures();

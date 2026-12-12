@@ -6,7 +6,9 @@ export * from "./terrainRenderer.js";
 export * from "./water.js";
 export * from "./vegetation.js";
 export * from "./cameraRig.js";
+export * from "./settlementRenderer.js";
 export * from "./surfaceView.js";
+export * from "./roads/index.js";
 
 /** Engine-render package version marker. */
 export const ENGINE_RENDER_VERSION = "0.1.0";

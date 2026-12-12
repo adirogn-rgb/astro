@@ -4,7 +4,11 @@
 import * as THREE from "three";
 import { FixedTimestepLoop } from "@astro/engine-core";
 import { generateWorld } from "@astro/engine-world";
-import { DESKTOP_RENDER_BUDGET, MOBILE_RENDER_BUDGET, SurfaceView, type FrameContext, type ViewportSize } from "@astro/engine-render";
+import {
+  DESKTOP_RENDER_BUDGET, MOBILE_RENDER_BUDGET, SETTLEMENT_ERAS, SETTLEMENT_ERA_LABEL_NB, SurfaceView,
+  type FrameContext, type SettlementEra, type ViewportSize,
+} from "@astro/engine-render";
+import { createSettlementBuildings } from "./buildings.js";
 
 const randomSeed = (): number => (Math.random() * 0xffffffff) >>> 0;
 
@@ -45,7 +49,7 @@ function main(): void {
   const viewport = (): ViewportSize => ({ width: canvas.clientWidth || innerWidth, height: canvas.clientHeight || innerHeight, dpr: dprFor() });
 
   let seed = randomSeed();
-  const view = new SurfaceView({ world: generateWorld({ seed }), budget, timeOfDayHours: 10 });
+  const view = new SurfaceView({ world: generateWorld({ seed }), budget, timeOfDayHours: 10, era: "medieval", buildings: createSettlementBuildings });
   view.mount(renderer, viewport());
 
   const resize = (): void => {
@@ -74,6 +78,35 @@ function main(): void {
   btn.type = "button";
   const seedEl = el("span", "astro-hud-seed", row, "Seed " + seed);
 
+  // Epoke-velger (segmentert) + «Fokuser landsby».
+  const eraRow = el("div", "astro-hud-seg", panel);
+  eraRow.setAttribute("role", "group");
+  eraRow.setAttribute("aria-label", "Epoke");
+  const eraBtns = new Map<SettlementEra, HTMLButtonElement>();
+  const markEra = (era: SettlementEra): void => {
+    for (const [id, b] of eraBtns) {
+      b.classList.toggle("active", id === era);
+      b.setAttribute("aria-pressed", String(id === era));
+    }
+  };
+  for (const era of SETTLEMENT_ERAS) {
+    const b = el("button", "astro-hud-seg-btn", eraRow, SETTLEMENT_ERA_LABEL_NB[era]);
+    b.type = "button";
+    b.addEventListener("click", () => { view.setEra(era); markEra(era); });
+    eraBtns.set(era, b);
+  }
+  markEra(view.getEra());
+  const focusRow = el("div", "astro-hud-row", panel);
+  const focusBtn = el("button", "astro-hud-btn", focusRow, "Fokuser landsby");
+  focusBtn.type = "button";
+  focusBtn.title = "Klikk igjen for nærbilde";
+  let closeUp = false;
+  focusBtn.addEventListener("click", () => {
+    view.focusSettlement(closeUp);
+    closeUp = !closeUp;
+    focusBtn.textContent = closeUp ? "Fokuser landsby (nær)" : "Fokuser landsby";
+  });
+
   slider.addEventListener("input", () => {
     const h = Number(slider.value) % 24;
     view.setTimeOfDay(h);
@@ -87,6 +120,8 @@ function main(): void {
       seed = randomSeed();
       view.setWorld(generateWorld({ seed }));
       seedEl.textContent = "Seed " + seed;
+      closeUp = false;
+      focusBtn.textContent = "Fokuser landsby";
       btn.textContent = "Ny verden (seed)";
       btn.disabled = false;
     }, 30);
@@ -120,7 +155,8 @@ function main(): void {
     }
   });
 
-  console.info("[astro] SurfaceView klar — seed " + seed + ", " + budget.tier + "-budsjett");
+  const st = view.getStats();
+  console.info("[astro] SurfaceView klar — seed " + seed + ", " + budget.tier + "-budsjett, " + st.buildings + " bygg, " + st.bridges + " bruer");
 }
 
 main();

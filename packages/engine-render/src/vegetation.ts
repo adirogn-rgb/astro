@@ -5,7 +5,33 @@
  */
 import * as THREE from "three";
 import { createPrng } from "@astro/engine-core";
-import { BiomeId, type Terrain } from "@astro/engine-world";
+import { BiomeId, RESERVATION_FLAGS, type Terrain } from "@astro/engine-world";
+
+/** Anything exposing per-tile occupancy bits (e.g. SettlementLayout.grid / SpatialGrid). */
+export interface OccupancySource {
+  getMask(x: number, z: number): number;
+}
+
+/**
+ * Per-tile "no trees here" mask: every tile whose (margin-dilated) neighbourhood
+ * holds a reserved flag (building, road, bridge, dock, farm). Terrain-only flags
+ * (WATER, STEEP) are ignored here; water/slope are filtered separately.
+ */
+export function treeBlockMask(occ: OccupancySource, width: number, depth: number, margin = 1, flags: number = RESERVATION_FLAGS): Uint8Array {
+  const out = new Uint8Array(width * depth);
+  for (let z = 0; z < depth; z++) for (let x = 0; x < width; x++) {
+    if ((occ.getMask(x, z) & flags) === 0) continue;
+    for (let dz = -margin; dz <= margin; dz++) {
+      const zz = z + dz;
+      if (zz < 0 || zz >= depth) continue;
+      for (let dx = -margin; dx <= margin; dx++) {
+        const xx = x + dx;
+        if (xx >= 0 && xx < width) out[zz * width + xx] = 1;
+      }
+    }
+  }
+  return out;
+}
 
 /** Tree density per tile and conifer flag per biome. */
 const DENSITY: Readonly<Record<number, readonly [density: number, conifer: number]>> = {
@@ -58,9 +84,13 @@ export class Vegetation {
   readonly maxTrees: number;
   private readonly trunkGeo: THREE.BufferGeometry;
   private readonly crownGeo: THREE.BufferGeometry;
+  private occupancy: OccupancySource | null;
+  /** Trees skipped because of occupancy in the last rebuild. */
+  blockedCandidates = 0;
 
-  constructor(private readonly terrain: Terrain, private readonly seed: number, trunkMat: THREE.Material, crownMat: THREE.Material, maxTrees: number) {
+  constructor(private readonly terrain: Terrain, private readonly seed: number, trunkMat: THREE.Material, crownMat: THREE.Material, maxTrees: number, occupancy: OccupancySource | null = null) {
     this.maxTrees = maxTrees;
+    this.occupancy = occupancy;
     this.group.name = "vegetation";
     this.trunkGeo = new THREE.CylinderGeometry(0.05, 0.09, 0.8, 5);
     this.trunkGeo.translate(0, 0.4, 0);
@@ -80,10 +110,17 @@ export class Vegetation {
 
   get count(): number { return this.crowns.count; }
 
-  /** Re-scatter trees from biomes/heights (call after biome or height edits). */
-  rebuild(): void {
+  /**
+   * Re-scatter trees from biomes/heights (call after biome or height edits).
+   * Pass an occupancy source to update it; trees never spawn on or within
+   * 1 tile of buildings, roads, bridges, docks or farms.
+   */
+  rebuild(occupancy?: OccupancySource | null): void {
+    if (occupancy !== undefined) this.occupancy = occupancy;
     const t = this.terrain;
     const { width: w, depth: d, tileSize, biomeIds, slope } = t.data;
+    const blocked = this.occupancy ? treeBlockMask(this.occupancy, w, d, 1) : null;
+    let nBlocked = 0;
     const rng = createPrng(this.seed ^ 0x7ee5);
     // Pass 1: candidates (deterministic); pass 2: stride-sample down to the budget.
     const cand: number[] = [];
@@ -92,9 +129,11 @@ export class Vegetation {
       const e = DENSITY[biomeIds[i]!];
       const r = rng.nextFloat(), jx = rng.nextFloat(), jz = rng.nextFloat();
       if (!e || slope[i]! > 0.9 || t.waterDepth[i]! > 0 || r >= e[0]) continue;
+      if (blocked && blocked[i] === 1) { nBlocked++; continue; }
       cand.push(i);
       jitter.push(jx, jz, rng.nextFloat() < e[1] ? 1 : 0);
     }
+    this.blockedCandidates = nBlocked;
     const stride = Math.max(1, cand.length / this.maxTrees);
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
     const col = new THREE.Color();

@@ -2,14 +2,11 @@
  * @astro/engine-assets — procedural 3D asset builders.
  * Owner: Astro 3D & Modeller.
  *
- * Planned: data-driven EraStylePack + CultureModifier, two-layer terrain
- * adaptation (plot levelling + plinth below y = 0), chunk-batched buildings +
- * InstancedMesh props, detailTier 0|1|2 LOD, Node asset-lint.
+ * Milestone 2A: data-driven EraStylePack + CultureModifier, procedural house
+ * builder with two-layer slope plinth, baked AO + window emissive mask,
+ * detailTier 0|1|2 LOD and chunk batching (1 draw call per chunk).
  */
-import type { LinearRgb } from "@astro/engine-render";
-
-/** Detail tier baked per primitive/module: 0 = silhouette, 1 = medium, 2 = close-up detail. */
-export type DetailTier = 0 | 1 | 2;
+export type { LinearRgb } from "@astro/engine-render";
 
 /** Axis-aligned footprint of a building in tiles, plus its door position. */
 export interface BuildingFootprint {
@@ -19,12 +16,65 @@ export interface BuildingFootprint {
   readonly door: { readonly x: number; readonly z: number };
 }
 
-/** Data-driven style profile for one era (placeholder shape, refined by Astro 3D & Modeller). */
-export interface EraStylePack {
-  readonly id: string;
-  readonly palette: Readonly<Record<string, LinearRgb>>;
-  readonly roofPitchDegrees: number;
-  readonly eavesOverhang: number;
-}
+export {
+  BUILDING_LUMINANCE_FLOOR,
+  BUILDING_TYPES,
+  DEFAULT_ERA_IDS,
+  WINDOW_STYLES,
+  STYLE_PACK_STONE,
+  STYLE_PACK_MEDIEVAL,
+  STYLE_PACK_MODERN,
+  DEFAULT_STYLE_PACKS,
+  CULTURE_MODIFIERS,
+  applyCultureModifier,
+  validateStylePack,
+} from "./stylePacks.js";
+export type {
+  DefaultEraId,
+  EraId,
+  BuildingType,
+  RoofStyle,
+  WindowStyle,
+  EntranceStyle,
+  EraPalette,
+  RoofProfile,
+  PlinthProfile,
+  FacadeProfile,
+  PropProfile,
+  AoProfile,
+  BuildingTypeProfile,
+  EraStylePack,
+  CultureModifier,
+} from "./stylePacks.js";
+
+export {
+  DOOR_SIDES,
+  DOOR_SIDE_ROTATION,
+  PLINTH_MARGIN,
+  HOUSE_TRIANGLE_BUDGET,
+  buildHouseGeometry,
+  triangleCount,
+} from "./houseBuilder.js";
+export type { DetailTier, DoorSide, HouseSpec, HouseBuildStats, BuiltHouseGeometry } from "./houseBuilder.js";
+
+export {
+  BatchedBuildingMaterial,
+  createBatchedBuildingMaterial,
+  buildBatchedBuildingsMesh,
+  patchBuildingShader,
+  BUILDING_VERTEX_PARS,
+  BUILDING_VERTEX_MAIN,
+  BUILDING_FRAGMENT_PARS,
+  BUILDING_FRAGMENT_EMISSIVE,
+} from "./chunkBatcher.js";
+export type {
+  BuildingPlacement,
+  ChunkBatchOptions,
+  BatchedBuildingMaterialOptions,
+  BuildingUniforms,
+  BuildingChunk,
+  BatchedBuildings,
+  BatchedBuildingsStats,
+} from "./chunkBatcher.js";
 
 export const ENGINE_ASSETS_VERSION = "0.1.0";

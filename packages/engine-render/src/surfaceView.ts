@@ -6,11 +6,14 @@
  * - WaterSurfaces (ocean plane + lakes/rivers), Vegetation (2 InstancedMeshes)
  * - TerrainMaterial / WaterMaterial / FoliageMaterial from ./materials
  * - createAtmosphereSystem (sky dome, sun/moon, fog, day-night) from ./atmosphere
+ * - Demo settlement (engine-world): generated + graded BEFORE terrain chunks,
+ *   water and vegetation are built; roads/bridges (./roads) and batched
+ *   buildings (injected factory, see settlementRenderer.ts) with live night glow.
  * Every integration has a safe fallback so the view always renders.
  */
 import * as THREE from "three";
 import { asZoneId } from "@astro/engine-core";
-import type { GeneratedWorld } from "@astro/engine-world";
+import type { GeneratedWorld, SettlementLayout } from "@astro/engine-world";
 import type { FrameContext, RenderBudget, SceneView, ViewportSize } from "./types.js";
 import * as materials from "./materials/index.js";
 import * as atmosphere from "./atmosphere/index.js";
@@ -18,6 +21,10 @@ import { TerrainChunkRenderer } from "./terrainRenderer.js";
 import { WaterSurfaces } from "./water.js";
 import { Vegetation } from "./vegetation.js";
 import { CameraRig } from "./cameraRig.js";
+import {
+  SettlementRenderer, nightGlowFromAtmosphere, nightGlowFromHours, prepareSettlement, settlementFocus,
+  type SettlementBuildingsFactory, type SettlementEra, type SettlementFocus,
+} from "./settlementRenderer.js";
 
 export interface SurfaceViewOptions {
   world: GeneratedWorld;
@@ -26,6 +33,12 @@ export interface SurfaceViewOptions {
   timeOfDayHours?: number;
   /** Element receiving camera input. Default: the renderer canvas. */
   inputElement?: HTMLElement;
+  /** Building/road style era. Default "medieval". */
+  era?: SettlementEra;
+  /** Generate the demo settlement. Default true. */
+  settlement?: boolean;
+  /** Building mesh factory, e.g. buildBatchedBuildingsMesh from @astro/engine-assets. Default: box fallback. */
+  buildings?: SettlementBuildingsFactory;
 }
 
 export interface SurfaceStats {
@@ -40,6 +53,12 @@ export interface SurfaceStats {
   pendingDirtyChunks: number;
   materialsActive: boolean;
   atmosphereActive: boolean;
+  buildings: number;
+  bridges: number;
+  /** Meshes owned by the settlement (roads, bridges, building chunks). */
+  settlementMeshes: number;
+  nightGlow: number;
+  era: SettlementEra;
 }
 
 export class SurfaceView implements SceneView {
@@ -68,13 +87,23 @@ export class SurfaceView implements SceneView {
   private readonly stats: SurfaceStats = {
     drawCalls: 0, triangles: 0, activeChunks: 0, visibleChunks: 0, lodCounts: [0, 0, 0],
     visibleInstances: 0, pendingDirtyChunks: 0, materialsActive: false, atmosphereActive: false,
+    buildings: 0, bridges: 0, settlementMeshes: 0, nightGlow: 0, era: "medieval",
   };
+  private era: SettlementEra;
+  private readonly settlementEnabled: boolean;
+  private readonly buildingsFactory: SettlementBuildingsFactory | undefined;
+  private layout: SettlementLayout | null = null;
+  private settlementR: SettlementRenderer | null = null;
 
   constructor(options: SurfaceViewOptions) {
     this.world = options.world;
     this.budget = options.budget;
     this.hours = options.timeOfDayHours ?? 10;
     this.inputElement = options.inputElement;
+    this.era = options.era ?? "medieval";
+    this.stats.era = this.era;
+    this.settlementEnabled = options.settlement ?? true;
+    this.buildingsFactory = options.buildings;
   }
 
   mount(renderer: THREE.WebGLRenderer, viewport: ViewportSize): void {
@@ -138,32 +167,85 @@ export class SurfaceView implements SceneView {
     const t = this.world.terrain;
     const palette = materials.palettes.get(materials.DEFAULT_EARTH_PALETTE.id);
     const mobile = this.budget.tier === "mobile";
+    // 1. Settlement + soft grading first (once per terrain), so chunks, water
+    //    and trees are built from the graded heightfield.
+    this.layout = this.settlementEnabled ? prepareSettlement(this.world, this.era) : null;
     this.terrainR = new TerrainChunkRenderer(t, this.terrainMat!, { lodDistanceScale: mobile ? 0.75 : 1.15, ...(palette ? { palette } : {}) });
     this.terrainR.mesh.receiveShadow = true;
     this.terrainR.mesh.castShadow = !mobile;
     this.water = new WaterSurfaces(t, this.waterMat!);
-    this.veg = new Vegetation(t, this.world.seed, this.trunkMat!, this.crownMat!, mobile ? 2500 : 9000);
+    this.veg = new Vegetation(t, this.world.seed, this.trunkMat!, this.crownMat!, mobile ? 2500 : 9000, this.layout?.grid ?? null);
     this.scene.add(this.terrainR.mesh, this.water.group, this.veg.group);
+    if (this.layout) {
+      this.settlementR = new SettlementRenderer({
+        terrain: t, layout: this.layout, era: this.era, detailTier: mobile ? 1 : 2, castShadow: !mobile,
+        ...(this.buildingsFactory ? { buildings: this.buildingsFactory } : {}),
+        ...(palette ? { palette } : {}),
+      });
+      this.scene.add(this.settlementR.group);
+    }
     const ts = t.data.tileSize;
     const bounds = { minX: 0, maxX: t.width * ts, minZ: 0, maxZ: t.depth * ts };
     const center = { x: bounds.maxX / 2, z: bounds.maxZ / 2 };
+    // Default camera: oblique view over the village (falls back to the map centre).
+    const f = this.focusFor(false);
+    const initial = f ? { target: f.target, distance: f.distance, yaw: f.yaw, pitch: f.pitch } : { target: center, distance: t.width * ts * 0.65 };
     if (!this.rig) {
-      this.rig = new CameraRig({ bounds, heightAt: (x, z) => t.sampleHeight(x / ts, z / ts), maxDistance: t.width * ts * 1.4, initial: { target: center, distance: t.width * ts * 0.65 } });
+      this.rig = new CameraRig({ bounds, heightAt: (x, z) => t.sampleHeight(x / ts, z / ts), maxDistance: t.width * ts * 1.4, initial });
     } else {
-      const fresh = new CameraRig({ bounds, heightAt: (x, z) => t.sampleHeight(x / ts, z / ts), maxDistance: t.width * ts * 1.4, initial: { target: center, distance: t.width * ts * 0.65 } });
+      const fresh = new CameraRig({ bounds, heightAt: (x, z) => t.sampleHeight(x / ts, z / ts), maxDistance: t.width * ts * 1.4, initial });
       const el = this.inputElement ?? this.renderer?.domElement;
       this.rig.detach();
       this.rig = fresh;
       if (el) this.rig.attach(el);
     }
     this.stats.activeChunks = this.terrainR.chunkCount;
+    this.updateSettlementStats();
+  }
+
+  private focusFor(closeUp: boolean): SettlementFocus | null {
+    return this.layout ? settlementFocus(this.layout, this.world.terrain, closeUp) : null;
+  }
+
+  private updateSettlementStats(): void {
+    const s = this.stats;
+    s.buildings = this.settlementR?.buildingCount ?? 0;
+    s.bridges = this.settlementR?.bridgeCount ?? 0;
+    s.settlementMeshes = this.settlementR?.drawCallEstimate ?? 0;
+    s.era = this.era;
   }
 
   private disposeWorld(): void {
     this.terrainR?.dispose();
     this.water?.dispose();
     this.veg?.dispose();
-    this.terrainR = null; this.water = null; this.veg = null;
+    this.settlementR?.dispose();
+    this.terrainR = null; this.water = null; this.veg = null; this.settlementR = null;
+  }
+
+  /** Building/road style era. Rebuilds only houses + roads; terrain, grading and camera are kept. */
+  setEra(era: SettlementEra): void {
+    if (era === this.era) return;
+    this.era = era;
+    this.settlementR?.setEra(era);
+    this.updateSettlementStats();
+  }
+
+  getEra(): SettlementEra { return this.era; }
+
+  /** Current demo settlement (null when the world has no buildable site). */
+  get settlement(): SettlementLayout | null { return this.layout; }
+
+  /**
+   * Glide the camera to an oblique bird's-eye view over the village and coast
+   * (closeUp = true: lower and nearer the houses). Falls back to the map centre.
+   */
+  focusSettlement(closeUp = false): void {
+    if (!this.rig) return;
+    const f = this.focusFor(closeUp);
+    if (f) { this.rig.flyTo(f); return; }
+    const t = this.world.terrain, ts = t.data.tileSize;
+    this.rig.flyTo({ target: { x: t.width * ts / 2, z: t.depth * ts / 2 }, distance: t.width * ts * 0.65 });
   }
 
   /** Replace the world (e.g. "Ny verden") without reloading. */
@@ -208,17 +290,19 @@ export class SurfaceView implements SceneView {
         veg ||= c.flags.biomes || c.flags.heights;
       }
       if (water) this.water?.rebuild();
-      if (veg) this.veg?.rebuild();
+      if (veg) this.veg?.rebuild(this.layout?.grid ?? null);
     }
     this.projView.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
     this.frustum.setFromProjectionMatrix(this.projView);
     this.terrainR?.update(this.camera, this.frustum);
     // Atmosphere + material uniforms.
     const target = this.rig.state.target;
+    let glow = nightGlowFromHours(this.hours);
     if (this.atmo) {
       this.atmo.setViewDistance(this.rig.state.distance);
       this.atmo.update(dt, target);
       const st = this.atmo.getState();
+      glow = nightGlowFromAtmosphere(st);
       if (this.materialsActive) {
         if (this.terrainMat instanceof materials.TerrainMaterial) materials.updateTerrainAtmosphere(this.terrainMat, st);
         if (this.waterMat instanceof materials.WaterMaterial) materials.updateWaterAtmosphere(this.waterMat, st);
@@ -226,6 +310,9 @@ export class SurfaceView implements SceneView {
       }
     }
     if (this.materialsActive && this.waterMat instanceof materials.WaterMaterial) materials.updateWaterTime(this.waterMat, frame.elapsedSeconds);
+    // Warm window glow through dusk and night (smooth, driven by sun height).
+    this.settlementR?.setNightGlow(glow);
+    this.stats.nightGlow = glow;
   }
 
   render(renderer: THREE.WebGLRenderer, _frame: FrameContext): void {

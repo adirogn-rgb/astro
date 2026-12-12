@@ -67,6 +67,32 @@ export class CameraRig {
     this.velX = this.velZ = 0;
   }
 
+  /**
+   * Glide (damped) to a framing; yaw takes the shortest way round.
+   * immediate = true snaps the camera there (startup / new world).
+   */
+  flyTo(view: { target: { x: number; z: number }; distance?: number; yaw?: number; pitch?: number }, immediate = false): void {
+    const g = this.goal, s = this.state, o = this.opts;
+    g.x = Math.min(o.bounds.maxX, Math.max(o.bounds.minX, view.target.x));
+    g.z = Math.min(o.bounds.maxZ, Math.max(o.bounds.minZ, view.target.z));
+    if (view.distance !== undefined) g.distance = Math.min(o.maxDistance, Math.max(o.minDistance, view.distance));
+    if (view.yaw !== undefined) {
+      let d = (view.yaw - g.yaw) % (Math.PI * 2);
+      if (d > Math.PI) d -= Math.PI * 2;
+      if (d < -Math.PI) d += Math.PI * 2;
+      g.yaw += d;
+    }
+    if (view.pitch !== undefined) g.pitch = view.pitch;
+    this.velX = this.velZ = 0;
+    if (immediate) {
+      s.target.x = g.x; s.target.z = g.z; s.target.y = this.groundAt(g.x, g.z);
+      s.distance = g.distance; s.yaw = g.yaw; s.pitch = g.pitch;
+    }
+  }
+
+  /** Current goal (where the damped camera is heading). */
+  get goalState(): Readonly<Goal> { return this.goal; }
+
   attach(el: HTMLElement): void {
     this.detach();
     this.el = el;

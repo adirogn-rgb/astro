@@ -91,3 +91,128 @@ describe("water, vegetation and camera", () => {
     expect(rig.state.pitch).toBeGreaterThanOrEqual(minClose - 1e-3);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Phase 2B: settlement integration
+// ---------------------------------------------------------------------------
+import { OccupancyFlag, RESERVATION_FLAGS } from "@astro/engine-world";
+import {
+  SettlementRenderer, buildSettlementPlacements, createFallbackBuildings, isSettlementPrepared, mapLotBuildingType,
+  nightGlowFromHours, nightGlowFromSunHeight, prepareSettlement, roadGraphToNetworkInput, settlementFocus,
+} from "./settlementRenderer.js";
+import { treeBlockMask } from "./vegetation.js";
+
+const sWorld = generateWorld({ seed: 77, erosionDroplets: 5000 });
+const st = sWorld.terrain;
+const heightsBefore = new Float32Array(st.data.heights);
+const layout = prepareSettlement(sWorld, "medieval")!;
+
+describe("settlement integration (Fase 2B)", () => {
+  it("generates + grades exactly once per terrain", () => {
+    expect(layout).not.toBeNull();
+    expect(isSettlementPrepared(st)).toBe(true);
+    let changed = 0;
+    for (let i = 0; i < heightsBefore.length; i++) if (st.data.heights[i] !== heightsBefore[i]) changed++;
+    expect(changed).toBeGreaterThan(0);
+    expect(st.dirty.size).toBe(0);
+    const snap = new Float32Array(st.data.heights);
+    expect(prepareSettlement(sWorld, "modern")).toBe(layout);
+    expect(st.data.heights).toEqual(snap);
+  });
+
+  it("never places trees on or within 1 tile of reserved tiles", () => {
+    const w = st.data.width, d = st.data.depth;
+    const mask = treeBlockMask(layout.grid, w, d, 1);
+    // 3x3 dilation check on a reserved tile.
+    const lot = layout.lots[0]!;
+    expect(mask[lot.footprint.z * w + lot.footprint.x - 1]).toBe(1);
+    const v = new Vegetation(st, sWorld.seed, new THREE.MeshBasicMaterial(), new THREE.MeshBasicMaterial(), 20000, layout.grid);
+    expect(v.count).toBeGreaterThan(100);
+    const m = new THREE.Matrix4(), p = new THREE.Vector3();
+    for (let k = 0; k < v.count; k++) {
+      v.trunks.getMatrixAt(k, m);
+      p.setFromMatrixPosition(m);
+      const tx = Math.floor(p.x / st.data.tileSize), tz = Math.floor(p.z / st.data.tileSize);
+      for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+        expect(layout.grid.getMask(tx + dx, tz + dz) & RESERVATION_FLAGS).toBe(OccupancyFlag.NONE);
+      }
+    }
+    v.dispose();
+  });
+
+  it("adapts RoadGraphData to RoadNetworkInput (ids, control points, bridges, era override)", () => {
+    const net = roadGraphToNetworkInput(layout.roads);
+    expect(net.nodes.length).toBe(layout.roads.nodes.length);
+    expect(net.edges.length).toBeGreaterThan(0);
+    const ids = new Set(net.nodes.map((n) => n.id));
+    net.edges.forEach((e, i) => {
+      const src = layout.roads.edges[i]!;
+      expect(ids.has(e.from) && ids.has(e.to)).toBe(true);
+      expect(e.controlPoints!.length).toBe(Math.max(0, src.points.length - 2));
+      expect(e.isBridge).toBe(src.isBridge);
+      expect(e.era).toBe(src.era);
+    });
+    for (const e of net.edges.filter((x) => x.isBridge)) {
+      expect(net.nodes.find((n) => n.id === e.from)!.kind).toBe("bridgeHead");
+    }
+    const asphalt = roadGraphToNetworkInput(layout.roads, { eraOverride: "asphalt" });
+    expect(asphalt.edges.every((e) => e.era === "asphalt" && e.width! > 0)).toBe(true);
+  });
+
+  it("maps lot/dock types to asset building types", () => {
+    expect(["house", "longhouse", "granary", "hall", "workshop", "farm", "docks"].map(mapLotBuildingType))
+      .toEqual(["house", "house", "house", "hall", "workshop", null, "dockhouse"]);
+    const pl = buildSettlementPlacements(layout, st, "stone", 1);
+    const nonFarm = layout.lots.filter((l) => l.buildingType !== "farm");
+    expect(pl.length).toBe(nonFarm.length + layout.docks.length);
+    nonFarm.forEach((lot, i) => {
+      const p = pl[i]!;
+      expect(p.spec.groundY).toBe(lot.padY);
+      expect(p.spec.minCornerY).toBeLessThanOrEqual(lot.padY);
+      expect(p.rotationY).toBe(lot.facingAngle);
+      expect(p.spec.era).toBe("stone");
+      expect(p.spec.detailTier).toBe(1);
+      expect(p.spec.footprintWidth * p.spec.footprintDepth).toBe(lot.footprint.width * lot.footprint.depth * st.data.tileSize ** 2);
+    });
+    expect(pl.slice(nonFarm.length).every((p) => p.spec.buildingType === "dockhouse")).toBe(true);
+  });
+
+  it("builds roads + bridges + buildings without GL, restyles on setEra and disposes", () => {
+    const r = new SettlementRenderer({ terrain: st, layout, era: "stone", detailTier: 1, buildings: createFallbackBuildings });
+    expect(r.roads).not.toBeNull();
+    expect(r.buildings).not.toBeNull();
+    const eraAttr = (): number => r.roads!.roads.geometry.getAttribute("aRoadEra").getX(0);
+    expect(eraAttr()).toBe(0);
+    expect(r.drawCallEstimate).toBeLessThan(20);
+    r.setEra("modern");
+    expect(r.currentEra).toBe("modern");
+    expect(eraAttr()).toBe(2);
+    expect(r.placements.every((p) => p.spec.era === "modern")).toBe(true);
+    r.setNightGlow(0.9);
+    const old = r.roads!;
+    r.dispose();
+    expect(old.disposed).toBe(true);
+    expect(r.group.children.length).toBe(0);
+  });
+
+  it("night glow is ~0 at noon, rises through dusk and is high at night", () => {
+    expect(nightGlowFromHours(12)).toBeLessThan(0.01);
+    expect(nightGlowFromHours(0)).toBeGreaterThanOrEqual(0.85);
+    expect(nightGlowFromSunHeight(0.1)).toBeGreaterThan(nightGlowFromSunHeight(0.25));
+    expect(nightGlowFromSunHeight(-0.02)).toBeGreaterThan(nightGlowFromSunHeight(0.1));
+  });
+
+  it("focuses the camera on the village (close-up nearer)", () => {
+    const far = settlementFocus(layout, st, false), near = settlementFocus(layout, st, true);
+    expect(near.distance).toBeLessThan(far.distance);
+    expect(Math.hypot(far.target.x - layout.center.x, far.target.z - layout.center.z)).toBeLessThan(30);
+    const rig = new CameraRig({ bounds: { minX: 0, maxX: 256, minZ: 0, maxZ: 256 }, heightAt: (x, z) => st.sampleHeight(x, z), maxDistance: 358 });
+    rig.flyTo(far, true);
+    expect(rig.state.target.x).toBeCloseTo(far.target.x, 5);
+    rig.flyTo(near);
+    const cam = new THREE.PerspectiveCamera();
+    for (let i = 0; i < 120; i++) rig.update(1 / 30, cam);
+    expect(rig.state.distance).toBeCloseTo(near.distance, 0);
+  });
+});
+

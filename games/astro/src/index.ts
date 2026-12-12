@@ -32,10 +32,10 @@ export {
   AstroSimulation, createAstroSimulation, WalkMap,
   GOD_POWER_COSTS, GOD_POWER_META, GOD_POWER_IDS, RAIN_BOOST_DAYS, RAIN_FOOD_MULT, TERRAIN_POWER_HEIGHT, computeTerrainDelta,
   SIM_HZ, FIXED_DT, MAX_TICKS_PER_STEP, TICKS_PER_DAY, DAYS_PER_YEAR, MAX_CHRONICLE_ENTRIES, MAX_POPULATION,
-  SIM_ERAS, ERA_REQUIREMENTS, ERA_CAP_MULT, ERA_PRODUCTION_MULT, ERA_NAMES_NB, ROLE_PRODUCTION, DEFAULT_RESOURCES,
+  MAX_SHEEP, MAX_DEER, SIM_ERAS, ERA_REQUIREMENTS, ERA_CAP_MULT, ERA_PRODUCTION_MULT, ERA_NAMES_NB, ROLE_PRODUCTION, DEFAULT_RESOURCES,
 } from "./sim/index.js";
 export type {
   AstroSimOptions, SimSnapshot, SimResources, HumanRenderData, HumanRole, HumanState, GodPowerId, GodPowerEffect,
-  GodPowerResult, GodPowerMeta, TerrainDelta, TerrainTileDelta, ChronicleEntry, ChronicleCategory, SimEra, TimeScale,
+  GodPowerResult, GodPowerMeta, HumanActivity, AnimalRenderData, AnimalSpecies, AnimalState, TerrainDelta, TerrainTileDelta, ChronicleEntry, ChronicleCategory, SimEra, TimeScale,
   EraRequirement,
 } from "./sim/index.js";

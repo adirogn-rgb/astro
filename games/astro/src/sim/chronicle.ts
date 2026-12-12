@@ -67,6 +67,26 @@ export const TEXT = {
     modern: "Landsbyen trer inn i Moderne tid! Lyset fra lyktene sprer seg langs nye, brede gater.",
     stone: "Landsbyen vender tilbake til Steinalderens enkle liv.",
   },
+  wildlife: {
+    sheep: [
+      "En flokk med sauer beiter fredelig på enga ved landsbyen.",
+      "Sauene vandrer sakte over de grønne engene, og bjellene klinger mellom åsene.",
+    ],
+    deer: [
+      "Hjortene viser seg i skogkanten i morgentåka og forsvinner stille mellom trærne.",
+      "En liten hjorteflokk streifer langs skogkanten og ser nysgjerrig mot landsbyen.",
+    ],
+    birds: [
+      "Sjøfugler seiler høyt over fjorden og skriker over kysten.",
+      "Måkene svever i store sirkler over bryggene og landsbyen.",
+    ],
+    lambs: (n: number): string[] => [
+      n === 1 ? "Et nytt lam kommer til verden på enga – gudenes velsignelse er over flokken."
+        : "To nye lam kommer til verden på enga – gudenes velsignelse er over flokken.",
+      n === 1 ? "Et lite lam hopper rundt mellom sauene, velsignet av gudene."
+        : "Små lam hopper rundt mellom sauene, velsignet av gudene.",
+    ],
+  },
   god: {
     spawn_humans: (n: number): string[] => [
       "Gudene sender " + n + " nye mennesker til verden. De ser seg undrende rundt.",

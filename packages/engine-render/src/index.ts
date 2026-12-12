@@ -10,6 +10,7 @@ export * from "./settlementRenderer.js";
 export * from "./surfaceView.js";
 export * from "./roads/index.js";
 export * from "./humans/index.js";
+export * from "./animals/index.js";
 
 /** Engine-render package version marker. */
 export const ENGINE_RENDER_VERSION = "0.1.0";

@@ -3,6 +3,7 @@ import { generateWorld } from "@astro/engine-world";
 import { SurfaceView } from "./surfaceView.js";
 import { DESKTOP_RENDER_BUDGET } from "./types.js";
 import { HumanRenderer } from "./humans/humanRenderer.js";
+import { AnimalRenderer } from "./animals/animalRenderer.js";
 
 describe("SurfaceView Milestone 3 API", () => {
   it("applies terrain deltas safely, queues chunk rebuilds and samples heights", () => {
@@ -38,6 +39,29 @@ describe("SurfaceView Milestone 3 API", () => {
     view.setGodPowerReticle(Number.NaN, 0, 4, true);
     view.setWorld(generateWorld({ seed: 100, erosionDroplets: 1000 }));
     expect(view.pickTerrainPoint(10, 10)).toBeNull();
+    view.dispose();
+  });
+
+  it("updates animals (land on terrain, birds own y) and resets on setWorld", () => {
+    const world = generateWorld({ seed: 7, erosionDroplets: 1000 });
+    const animalRenderer = new AnimalRenderer({ maxPerSpecies: 8 });
+    const view = new SurfaceView({ world, budget: DESKTOP_RENDER_BUDGET, settlement: false, animalRenderer });
+    view.updateAnimals([
+      { species: "sheep", x: 30, y: 99, z: 30, yaw: 0, phase: 1, state: "grazing", scale: 0.6 },
+      { species: "deer", x: 40, z: 40, yaw: 1, phase: 2, state: "walking" },
+      { species: "bird", x: 50, y: 60, z: 50, yaw: 2, phase: 3 },
+      { species: "dragon", x: 1, z: 1, yaw: 0, phase: 0 },
+    ], 0.016);
+    expect(animalRenderer.totalCount).toBe(3);
+    expect(view.getStats().animals).toBe(3);
+    const m = new (animalRenderer.getMesh("sheep").instanceMatrix.array.constructor as Float32ArrayConstructor)(0);
+    void m;
+    const e = animalRenderer.getMesh("sheep").instanceMatrix.array as Float32Array;
+    expect(e[0]).toBeCloseTo(0.6, 4); // scale respected
+    expect(e[13]).toBeCloseTo(view.getTerrainHeightAt(30, 30), 3); // sheep ignores y, stands on terrain
+    expect((animalRenderer.getMesh("bird").instanceMatrix.array as Float32Array)[13]).toBeCloseTo(60, 4);
+    view.setWorld(generateWorld({ seed: 8, erosionDroplets: 500 }));
+    expect(animalRenderer.totalCount).toBe(0);
     view.dispose();
   });
 });

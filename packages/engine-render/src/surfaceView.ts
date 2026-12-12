@@ -26,7 +26,8 @@ import {
   type SettlementBuildingsFactory, type SettlementEra, type SettlementFocus,
 } from "./settlementRenderer.js";
 import { GodPowerVfxRenderer, type GodPowerVfxKind } from "./humans/godPowerVfx.js";
-import type { HumanRenderer, HumanRenderState } from "./humans/humanRenderer.js";
+import type { HumanActivity, HumanRenderer, HumanRenderState } from "./humans/humanRenderer.js";
+import type { AnimalRenderer, AnimalRenderState } from "./animals/animalRenderer.js";
 
 /** Plain human data accepted by SurfaceView.updateHumans (structurally matches game-astro HumanRenderData). */
 export interface SurfaceHumanInput {
@@ -37,7 +38,27 @@ export interface SurfaceHumanInput {
   yaw: number;
   walkPhase: number;
   role?: string;
+  /** Animation state (idle/walking/working/carrying/resting). */
+  activity?: HumanActivity | string;
+  /** Per-person look variant (clothing/hair). */
+  variant?: number;
 }
+
+/** Plain animal data accepted by SurfaceView.updateAnimals (structurally matches game-astro AnimalRenderData). */
+export interface SurfaceAnimalInput {
+  species: string;
+  x: number;
+  /** Used by birds only; land animals stand on the terrain. */
+  y?: number;
+  z: number;
+  yaw: number;
+  phase: number;
+  state?: string;
+  scale?: number;
+}
+
+const HUMAN_ACTIVITY_SET: ReadonlySet<string> = new Set(["idle", "walking", "working", "carrying", "resting"]);
+const ANIMAL_SPECIES_SET: ReadonlySet<string> = new Set(["sheep", "deer", "bird"]);
 
 /** Active god-power effect (structurally matches game-astro GodPowerEffect). */
 export interface SurfaceGodPowerEffect {
@@ -72,6 +93,8 @@ export interface SurfaceViewOptions {
   buildings?: SettlementBuildingsFactory;
   /** Instanced human renderer, e.g. createHumanRenderer() from @astro/engine-assets (injected: no package cycle). */
   humanRenderer?: HumanRenderer;
+  /** Instanced animal renderer (sheep, deer, birds), e.g. createAnimalRenderer() from @astro/engine-assets. */
+  animalRenderer?: AnimalRenderer;
 }
 
 export interface SurfaceStats {
@@ -96,6 +119,8 @@ export interface SurfaceStats {
   humans: number;
   /** Active god-power VFX effects. */
   vfxEffects: number;
+  /** Animals drawn this frame. */
+  animals: number;
 }
 
 /**
@@ -144,9 +169,12 @@ export class SurfaceView implements SceneView {
   private readonly stats: SurfaceStats = {
     drawCalls: 0, triangles: 0, activeChunks: 0, visibleChunks: 0, lodCounts: [0, 0, 0],
     visibleInstances: 0, pendingDirtyChunks: 0, materialsActive: false, atmosphereActive: false,
-    buildings: 0, bridges: 0, settlementMeshes: 0, nightGlow: 0, era: "medieval", humans: 0, vfxEffects: 0,
+    buildings: 0, bridges: 0, settlementMeshes: 0, nightGlow: 0, era: "medieval", humans: 0, vfxEffects: 0, animals: 0,
   };
   private readonly humanR: HumanRenderer | null;
+  private readonly animalR: AnimalRenderer | null;
+  private animalStates: AnimalRenderState[] = [];
+  private animalYs: number[] = [];
   private readonly vfx = new GodPowerVfxRenderer();
   private readonly seenEffects = new Set<number>();
   private humanStates: HumanRenderState[] = [];
@@ -169,7 +197,9 @@ export class SurfaceView implements SceneView {
     this.settlementEnabled = options.settlement ?? true;
     this.buildingsFactory = options.buildings;
     this.humanR = options.humanRenderer ?? null;
+    this.animalR = options.animalRenderer ?? null;
     if (this.humanR) this.scene.add(this.humanR.mesh);
+    if (this.animalR) this.scene.add(this.animalR.group);
     this.scene.add(this.vfx.group);
   }
 
@@ -318,9 +348,9 @@ export class SurfaceView implements SceneView {
   /** Replace the world (e.g. "Ny verden") without reloading. */
   setWorld(world: GeneratedWorld): void {
     this.world = world;
+    this.resetLiveLayers();
     if (!this.renderer) return;
     this.disposeWorld();
-    this.resetLiveLayers();
     if (this.materialsActive && this.terrainMat instanceof materials.TerrainMaterial) {
       materials.setTerrainWaterLevel(this.terrainMat, world.terrain.data.seaLevel);
     }
@@ -351,7 +381,7 @@ export class SurfaceView implements SceneView {
   private readonly heightQuery = (x: number, z: number): number => this.getTerrainHeightAt(x, z);
 
   /** Push the simulation's humans to the instanced renderer (no-op without a humanRenderer). */
-  updateHumans(humans: readonly SurfaceHumanInput[], era: string, _dtSeconds = 0): void {
+  updateHumans(humans: readonly SurfaceHumanInput[], era: string, dtSeconds = 0): void {
     if (!this.humanR) return;
     const n = Math.min(humans.length, this.humanR.maxHumans);
     const states = this.humanStates, ys = this.humanYs;
@@ -361,12 +391,38 @@ export class SurfaceView implements SceneView {
       const h = humans[i]!, st = states[i]!;
       st.x = h.x; st.z = h.z; st.yaw = h.yaw; st.walkPhase = h.walkPhase; st.era = era;
       if (h.role !== undefined) st.role = h.role; else delete st.role;
+      if (h.activity !== undefined && HUMAN_ACTIVITY_SET.has(h.activity)) st.activity = h.activity as HumanActivity; else delete st.activity;
+      if (h.variant !== undefined) st.variant = h.variant; else delete st.variant;
       ys[i] = h.y !== undefined && Number.isFinite(h.y) ? h.y : this.getTerrainHeightAt(h.x, h.z);
     }
     // HumanRenderer queries ground once per human, in order: serve the simulation heights (bridge decks).
     let cursor = 0;
-    this.humanR.update(states, (x, z) => (cursor < ys.length ? ys[cursor++]! : this.getTerrainHeightAt(x, z)));
+    this.humanR.update(states, (x, z) => (cursor < ys.length ? ys[cursor++]! : this.getTerrainHeightAt(x, z)), dtSeconds > 0 ? dtSeconds : 0);
     this.stats.humans = this.humanR.activeCount;
+  }
+
+  /**
+   * Push the simulation's animals to the instanced renderer. Land animals (sheep, deer) stand on the
+   * terrain, birds keep their own y; per-animal scale (lambs/fawns) is forwarded.
+   */
+  updateAnimals(animals: readonly SurfaceAnimalInput[], _dtSeconds = 0): void {
+    if (!this.animalR) return;
+    const states = this.animalStates;
+    let n = 0;
+    for (const a of animals) {
+      if (!ANIMAL_SPECIES_SET.has(a.species) || !Number.isFinite(a.x) || !Number.isFinite(a.z)) continue;
+      let st = states[n];
+      if (!st) { st = { species: "sheep", x: 0, y: 0, z: 0, yaw: 0, phase: 0 }; states[n] = st; }
+      st.species = a.species as AnimalRenderState["species"];
+      st.x = a.x; st.z = a.z; st.y = a.y !== undefined && Number.isFinite(a.y) ? a.y : this.getTerrainHeightAt(a.x, a.z) + 12;
+      st.yaw = a.yaw; st.phase = a.phase;
+      if (a.state !== undefined) st.state = a.state; else delete st.state;
+      if (a.scale !== undefined) st.scale = a.scale; else delete st.scale;
+      n++;
+    }
+    states.length = n;
+    this.animalR.update(states, this.heightQuery);
+    this.stats.animals = this.animalR.totalCount;
   }
 
   /** Trigger VFX for effects not seen before; forget effects that ended. */
@@ -400,7 +456,10 @@ export class SurfaceView implements SceneView {
   private resetLiveLayers(): void {
     this.clearGodPowerEffects();
     this.humanR?.update([], this.heightQuery);
+    this.animalR?.update([], this.heightQuery);
+    this.animalStates.length = 0;
     this.stats.humans = 0;
+    this.stats.animals = 0;
     this.stats.vfxEffects = 0;
   }
 
@@ -559,6 +618,7 @@ export class SurfaceView implements SceneView {
     this.disposeWorld();
     this.vfx.dispose();
     this.humanR?.dispose();
+    this.animalR?.dispose();
     this.atmo?.dispose();
     this.fallbackLights?.removeFromParent();
     for (const m of [this.terrainMat, this.waterMat, this.trunkMat, this.crownMat]) m?.dispose();

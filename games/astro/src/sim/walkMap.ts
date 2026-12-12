@@ -93,6 +93,54 @@ export class WalkMap {
     if (this.grid.hasFlag(x, z, OccupancyFlag.BUILDING)) return false;
     return this.water[i] === 0 || !Number.isNaN(this.deck[i]!);
   }
+  /** Dry land (not water, not a building). Bridges over water are not "dry". */
+  isDry(x: number, z: number): boolean {
+    const i = this.index(x, z);
+    if (i < 0) return false;
+    return this.water[i] === 0 && !this.grid.hasFlag(x, z, OccupancyFlag.BUILDING);
+  }
+  isDryWorld(wx: number, wz: number): boolean {
+    const t = this.tileOf(wx, wz);
+    return this.isDry(t.x, t.z);
+  }
+  /** Nearest dry tile by expanding rings (deterministic), or null. */
+  nearestDry(tx: number, tz: number, maxRadius = 24): { x: number; z: number } | null {
+    const cx = Math.round(tx), cz = Math.round(tz);
+    for (let r = 0; r <= maxRadius; r++) {
+      let best: { x: number; z: number } | null = null, bestD = Infinity;
+      for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+        const x = cx + dx, z = cz + dz;
+        if (!this.isDry(x, z)) continue;
+        const d = dx * dx + dz * dz;
+        if (d < bestD) { bestD = d; best = { x, z }; }
+      }
+      if (best) return best;
+    }
+    return null;
+  }
+  /** Walkable tiles connected (8-neighbour, no corner cutting) to (sx, sz) within Chebyshev radius. 1 = reachable. */
+  reachableFrom(sx: number, sz: number, radius = 40): Uint8Array {
+    const out = new Uint8Array(this.width * this.depth);
+    if (!this.isWalkable(sx, sz)) return out;
+    const stack: number[] = [sz * this.width + sx];
+    out[stack[0]!] = 1;
+    while (stack.length) {
+      const cur = stack.pop()!;
+      const cx = cur % this.width, cz = (cur - cx) / this.width;
+      for (const [dx, dz] of DIR8) {
+        const nx = cx + dx, nz = cz + dz;
+        if (Math.abs(nx - sx) > radius || Math.abs(nz - sz) > radius) continue;
+        if (!this.isWalkable(nx, nz)) continue;
+        if (dx !== 0 && dz !== 0 && (!this.isWalkable(cx + dx, cz) || !this.isWalkable(cx, cz + dz))) continue;
+        const ni = nz * this.width + nx;
+        if (out[ni]) continue;
+        out[ni] = 1;
+        stack.push(ni);
+      }
+    }
+    return out;
+  }
   /** Tile under a world position. */
   tileOf(wx: number, wz: number): { x: number; z: number } {
     return { x: Math.round(wx / this.tileSize), z: Math.round(wz / this.tileSize) };

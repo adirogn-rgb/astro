@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import * as THREE from "three";
 import {
-  GOD_POWER_VFX_KINDS, GOD_POWER_VFX_MAX_DRAW_CALLS, GodPowerVfxRenderer, HUMAN_TINT_ATTRIBUTE, HumanMaterial, HumanRenderer,
-  createFallbackHumanGeometry, getHumanTunicColor, patchHumanShader, type HumanModelSource, type HumanRenderState,
+  GOD_POWER_VFX_KINDS, GOD_POWER_VFX_MAX_DRAW_CALLS, GodPowerVfxRenderer, HUMAN_ACTIVITIES, HUMAN_ANIM_ATTRIBUTE, HUMAN_HIP_Y,
+  HUMAN_PART_ATTRIBUTE, HUMAN_PART_IDS, HUMAN_SHOULDER_Y, HUMAN_TINT_ATTRIBUTE, HUMAN_TUNIC_PALETTES, HUMAN_WAIST_Y, HumanMaterial, HumanRenderer,
+  createFallbackHumanGeometry, getHumanTunicColor, patchHumanShader, resolveHumanAnim, type HumanModelSource, type HumanRenderState,
 } from "./index.js";
 
 // engine-assets depends on engine-render, so the human builder is loaded at
@@ -13,7 +14,7 @@ interface HumanBuilderModule {
   HUMAN_LUMINANCE_FLOOR: number;
   buildHumanModel(o?: { height?: number }): HumanModelSource & {
     height: number; triangleCount: number;
-    parts: readonly { name: string; firstTriangle: number; triangleCount: number; tinted: boolean }[];
+    parts: readonly { name: string; partId: number; firstTriangle: number; triangleCount: number; tinted: boolean }[];
   };
   createHumanRenderer(o?: { maxHumans?: number }): HumanRenderer;
 }
@@ -106,7 +107,7 @@ describe("buildHumanModel (engine-assets)", () => {
 
     // Every part is a closed shell with positive (outward) volume.
     const src = (g.userData["partsSource"] as { positions: Float32Array }).positions;
-    expect(m.parts.map((p) => p.name)).toEqual(["legL", "legR", "tunic", "armL", "armR", "head", "hair"]);
+    expect(m.parts.map((p) => p.name)).toEqual(["legL", "legR", "tunic", "armL", "armR", "head", "hair", "backpack"]);
     for (const part of m.parts) {
       const r = closedVolume(src, part.firstTriangle, part.triangleCount);
       expect(r.open, part.name).toBe(0);
@@ -158,9 +159,27 @@ describe("buildHumanModel (engine-assets)", () => {
     expect(shader.vertexShader).toContain("attribute float aTintMask;");
     expect(shader.vertexShader).toContain("mix( vec3( 1.0 ), instanceColor.rgb, aTintMask )");
     expect(shader.vertexShader).not.toContain("#include <color_vertex>");
+    expect(shader.vertexShader).toContain("attribute float aPartId;");
+    expect(shader.vertexShader).toContain("attribute vec4 aAnim;");
+    expect(shader.vertexShader).toContain("uniform float uHumanRigScale;");
+    // Angles are computed after beginnormal_vertex and reused after begin_vertex.
+    const vs = shader.vertexShader;
+    const iNormal = vs.indexOf("vec2 astroHumanA = astroHumanAngles( aPartId, aAnim );");
+    const iBegin = vs.indexOf("transformed = astroHumanRotX( transformed, astroPivotY, astroHumanA.x );");
+    expect(iNormal).toBeGreaterThan(vs.indexOf("#include <beginnormal_vertex>"));
+    expect(iBegin).toBeGreaterThan(vs.indexOf("#include <begin_vertex>"));
+    expect(iBegin).toBeGreaterThan(iNormal);
+    expect(vs).toContain("objectNormal = astroHumanRotXDir(");
+    expect(vs).toContain(String(HUMAN_HIP_Y));
+    expect(vs).toContain(String(HUMAN_SHOULDER_Y));
+    expect(vs).toContain(String(HUMAN_WAIST_Y));
     const mat = new HumanMaterial();
     expect(mat.type).toBe("MeshStandardMaterial");
-    expect(mat.customProgramCacheKey()).toBe("astro-human-v1");
+    expect(mat.customProgramCacheKey()).toBe("astro-human-v2");
+    const compiled = { vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader, uniforms: {} as Record<string, { value: unknown }> };
+    mat.onBeforeCompile(compiled as unknown as THREE.WebGLProgramParametersWithUniforms);
+    expect(compiled.uniforms["uHumanRigScale"]).toBe(mat.rigScale);
+    expect(mat.type).toBe("MeshStandardMaterial");
     mat.dispose();
   });
 });
@@ -186,7 +205,7 @@ describe("HumanRenderer", () => {
     r.dispose();
   });
 
-  it("places humans on the terrain with walk bounce, sway and yaw", () => {
+  it("places humans on the terrain with sway and yaw (bounce is in the shader)", () => {
     const r = new HumanRenderer({ maxHumans: 8 });
     const heightAt = (x: number, z: number): number => 0.5 * x + 0.25 * z;
     const humans: HumanRenderState[] = [
@@ -204,11 +223,14 @@ describe("HumanRenderer", () => {
     expect(p.z).toBeCloseTo(2, 5);
     r.mesh.getMatrixAt(1, m);
     m.decompose(p, q, s);
-    expect(p.y).toBeCloseTo(-1 + 1.5 + 0.08, 5); // peak bounce at phase π/2
+    expect(p.y).toBeCloseTo(-1 + 1.5, 5); // feet on the ground; walk bounce happens in the vertex shader
+    const anim = r.animAttribute.array as Float32Array;
+    expect(anim[4]).toBeCloseTo(Math.PI / 2, 5); // walkPhase
+    expect(anim[5]).toBe(1); // implicit walking (walkPhase !== 0)
     const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
     expect(fwd.x).toBeGreaterThan(0.9); // yaw π/2 faces +X
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
-    expect(Math.abs(up.x) + Math.abs(up.z)).toBeGreaterThan(0.05); // side sway
+    expect(Math.abs(up.x) + Math.abs(up.z)).toBeGreaterThan(0.03); // side sway (HUMAN_WALK_SWAY)
     for (const e of m.elements) expect(Number.isFinite(e)).toBe(true);
     r.dispose();
   });
@@ -257,6 +279,135 @@ describe("HumanRenderer", () => {
     r.dispose();
     r.dispose();
     g.dispose();
+  });
+});
+
+describe("Mennesker 2.0 — aPartId rig + aAnim activities", () => {
+  it("writes aPartId 0..5 on every vertex, with limbs hanging from their pivots", async () => {
+    const A = await loadAssets();
+    const m = A.buildHumanModel();
+    const g = m.geometry;
+    const part = g.getAttribute(HUMAN_PART_ATTRIBUTE);
+    const pos = g.getAttribute("position");
+    expect(part).toBeDefined();
+    expect(part.itemSize).toBe(1);
+    expect(part.count).toBe(pos.count);
+    const seen = new Set<number>();
+    const maxY = new Map<number, number>(), minY = new Map<number, number>();
+    for (let i = 0; i < part.count; i++) {
+      const id = part.getX(i);
+      expect([0, 1, 2, 3, 4, 5]).toContain(id);
+      seen.add(id);
+      maxY.set(id, Math.max(maxY.get(id) ?? -1e9, pos.getY(i)));
+      minY.set(id, Math.min(minY.get(id) ?? 1e9, pos.getY(i)));
+    }
+    expect([...seen].sort()).toEqual([0, 1, 2, 3, 4, 5]);
+    for (const leg of [HUMAN_PART_IDS.legL, HUMAN_PART_IDS.legR]) {
+      expect(minY.get(leg)!).toBeCloseTo(0, 4);
+      expect(maxY.get(leg)!).toBeCloseTo(HUMAN_HIP_Y, 2);
+    }
+    for (const arm of [HUMAN_PART_IDS.armL, HUMAN_PART_IDS.armR]) {
+      expect(Math.abs(maxY.get(arm)! - HUMAN_SHOULDER_Y)).toBeLessThan(0.05);
+    }
+    expect(minY.get(HUMAN_PART_IDS.head)!).toBeGreaterThan(1.3);
+    // Parts report their ids; hair + head share id 1, tunic + backpack id 0.
+    const ids = Object.fromEntries(m.parts.map((p) => [p.name, p.partId]));
+    expect(ids).toMatchObject({ legL: 2, legR: 3, tunic: 0, armL: 4, armR: 5, head: 1, hair: 1, backpack: 0 });
+    expect(m.triangleCount).toBeLessThanOrEqual(320);
+    // Backpack sits on the back (-Z) and is untinted.
+    const bp = m.parts.find((p) => p.name === "backpack")!;
+    expect(bp.tinted).toBe(false);
+    const fb = createFallbackHumanGeometry();
+    expect(fb.getAttribute(HUMAN_PART_ATTRIBUTE).count).toBe(fb.getAttribute("position").count);
+    fb.dispose();
+    g.dispose();
+    m.material.dispose();
+  });
+
+  it("scales the rig with the model height", async () => {
+    const A = await loadAssets();
+    const half = A.buildHumanModel({ height: 0.875 });
+    expect((half.material as HumanMaterial).rigScale.value).toBeCloseTo(0.5, 6);
+    half.geometry.dispose();
+    half.material.dispose();
+  });
+
+  it("has an InstancedBufferAttribute aAnim (4 floats per human) updated without reallocation", async () => {
+    const A = await loadAssets();
+    const r = A.createHumanRenderer();
+    const attr = r.mesh.geometry.getAttribute(HUMAN_ANIM_ATTRIBUTE) as THREE.InstancedBufferAttribute;
+    expect(attr).toBe(r.animAttribute);
+    expect(attr.isInstancedBufferAttribute).toBe(true);
+    expect(attr.itemSize).toBe(4);
+    expect(attr.array.length).toBe(256 * 4);
+    const arr = attr.array;
+    const v0 = attr.version;
+    r.update(crowd(40), flat(0));
+    expect(attr.array).toBe(arr);
+    expect(attr.version).toBeGreaterThan(v0);
+    for (let i = 0; i < 40 * 4; i++) expect(Number.isFinite(arr[i]!)).toBe(true);
+    expect(r.drawCallCount).toBe(1);
+    r.dispose();
+  });
+
+  it("maps every activity onto (walkPhase, walkAmp, workAmp, carryAmp)", () => {
+    expect(HUMAN_ACTIVITIES).toEqual(["idle", "walking", "working", "carrying", "resting"]);
+    const out = new Float32Array(4);
+    const base: HumanRenderState = { x: 0, z: 0, yaw: 0, walkPhase: 1.2 };
+    resolveHumanAnim({ ...base, activity: "walking" }, 0, 0, out);
+    expect([out[0], out[1], out[2], out[3]]).toEqual([Math.fround(1.2), 1, 0, 0]);
+    resolveHumanAnim({ ...base, activity: "working" }, 2, 0, out);
+    expect(out[2]).toBe(1);
+    expect(out[1]).toBe(0);
+    resolveHumanAnim({ ...base, activity: "carrying" }, 0, 0, out);
+    expect(out[3]).toBe(1);
+    expect(out[1]).toBeGreaterThan(0.5);
+    resolveHumanAnim({ ...base, walkPhase: 0, activity: "carrying" }, 0, 0, out);
+    expect(out[1]).toBe(0);
+    resolveHumanAnim({ ...base, activity: "resting" }, 0, 0, out);
+    expect(out[1]).toBeLessThan(0.05);
+    expect(out[3]).toBeGreaterThan(0);
+    expect(out[3]).toBeLessThan(0.5);
+    resolveHumanAnim({ ...base, activity: "idle" }, 0, 0, out);
+    expect(out[1]).toBeGreaterThan(0);
+    expect(out[1]).toBeLessThan(0.1);
+    expect(out[2]! + out[3]!).toBe(0);
+    // Backwards compatible: no activity => walking when walkPhase !== 0, idle breathing otherwise.
+    resolveHumanAnim(base, 0, 0, out);
+    expect(out[1]).toBe(1);
+    resolveHumanAnim({ ...base, walkPhase: 0 }, 0, 0, out);
+    expect(out[1]).toBeGreaterThan(0);
+    expect(out[1]).toBeLessThan(0.1);
+    // Stationary activities animate over time (renderer clock).
+    resolveHumanAnim({ ...base, activity: "working" }, 0, 0, out);
+    const p0 = out[0];
+    resolveHumanAnim({ ...base, activity: "working" }, 0.5, 0, out);
+    expect(out[0]).not.toBe(p0);
+
+    const r = new HumanRenderer({ maxHumans: 8 });
+    const acts = HUMAN_ACTIVITIES.map((activity, i) => ({ x: i, z: 0, yaw: 0, walkPhase: 0.5, activity, variant: i }));
+    r.update(acts, flat(0), 0.016);
+    const a = r.animAttribute.array as Float32Array;
+    expect(a[2 * 4 + 2]).toBe(1); // working
+    expect(a[3 * 4 + 3]).toBe(1); // carrying
+    expect(r.activeCount).toBe(5);
+    r.dispose();
+  });
+
+  it("uses rich, warm (not pale grey) stone-age colours and lively variants", () => {
+    for (const c of HUMAN_TUNIC_PALETTES.stone) {
+      const mx = Math.max(...c), mn = Math.min(...c);
+      expect(mx - mn).toBeGreaterThan(0.12); // saturated, not pale grey/white
+      expect(c[0]).toBeGreaterThan(c[2]); // warm: red over blue
+      expect(lum(c[0], c[1], c[2])).toBeLessThan(0.6); // not near-white
+      expect(lum(c[0], c[1], c[2])).toBeGreaterThan(0.03);
+    }
+    for (const era of ["stone", "medieval", "modern"] as const) expect(HUMAN_TUNIC_PALETTES[era].length).toBeGreaterThanOrEqual(8);
+    const set = new Set<string>();
+    for (let v = 0; v < 12; v++) set.add(getHumanTunicColor("medieval", "villager", new THREE.Color(), v).getHexString());
+    expect(set.size).toBeGreaterThanOrEqual(6);
+    // variant omitted keeps the old deterministic role colour.
+    expect(getHumanTunicColor("stone", "farmer").getHex()).toBe(getHumanTunicColor("stone", "farmer", new THREE.Color()).getHex());
   });
 });
 

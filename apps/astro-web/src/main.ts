@@ -9,7 +9,7 @@ import {
   DESKTOP_RENDER_BUDGET, MOBILE_RENDER_BUDGET, SurfaceView,
   type FrameContext, type ViewportSize,
 } from "@astro/engine-render";
-import { createHumanRenderer } from "@astro/engine-assets";
+import { createAnimalRenderer, createHumanRenderer } from "@astro/engine-assets";
 import {
   GOD_POWER_COSTS, createAstroSimulation,
   type AstroSimulation, type ChronicleEntry, type GodPowerId, type SimEra,
@@ -65,6 +65,7 @@ function main(): void {
   const view = new SurfaceView({
     world: generateWorld({ seed }), budget, timeOfDayHours: 10, era,
     buildings: createSettlementBuildings, humanRenderer: createHumanRenderer({ castShadow: !isMobile }),
+    animalRenderer: createAnimalRenderer({ castShadow: !isMobile }),
   });
   view.mount(renderer, viewport());
 
@@ -236,6 +237,7 @@ function main(): void {
       sim.step(dt);
       if (sim.era !== era) applyEra(sim.era, true);
       view.updateHumans(sim.getHumans(), sim.era, dt);
+      view.updateAnimals(sim.getAnimals(), dt);
       view.syncGodPowerEffects(sim.getActiveEffects(), sim.simTime);
     }
     frame.deltaSeconds = dt; frame.elapsedSeconds = elapsed; frame.alpha = loop.alpha; frame.tick = loop.tick;
@@ -256,6 +258,8 @@ function main(): void {
     get seed() { return seed; },
     get stats() { return view.getStats(); },
     get sim() { return sim; },
+    get animals() { return view.getStats().animals; },
+    get humans() { return view.getStats().humans; },
     view,
   };
 }

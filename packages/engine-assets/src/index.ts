@@ -78,6 +78,11 @@ export type {
 } from "./chunkBatcher.js";
 
 export {
+  HUMAN_HIP_Y,
+  HUMAN_WAIST_Y,
+  HUMAN_SHOULDER_Y,
+  HUMAN_NECK_Y,
+  HUMAN_PART_IDS,
   HUMAN_MODEL_HEIGHT,
   HUMAN_TRIANGLE_BUDGET,
   HUMAN_LUMINANCE_FLOOR,
@@ -87,5 +92,15 @@ export {
   createHumanRenderer,
 } from "./humanBuilder.js";
 export type { HumanModelOptions, HumanModelPart, BuiltHumanModel } from "./humanBuilder.js";
+
+export {
+  ANIMAL_TRIANGLE_BUDGET,
+  ANIMAL_LUMINANCE_FLOOR,
+  ANIMAL_DEFAULT_COLORS,
+  buildAnimalModel,
+  buildAllAnimalModels,
+  createAnimalRenderer,
+} from "./animalBuilder.js";
+export type { AnimalModelOptions, AnimalModelPart, BuiltAnimalModel } from "./animalBuilder.js";
 
 export const ENGINE_ASSETS_VERSION = "0.1.0";

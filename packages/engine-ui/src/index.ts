@@ -1,21 +1,40 @@
 /**
- * @astro/engine-ui — HUD and WebAudio. Placeholder for Milestone 1.
+ * @astro/engine-ui — mobile-first Norwegian HUD + procedural Web Audio (Milepæl 3).
  */
 import type { SimClock } from "@astro/engine-core";
 
+export type {
+  AstroHudCallbacks, AstroHudResources, AstroHudState, AstroHudStats, AstroHudUpdate,
+  ChronicleKind, ChronicleUiEntry, GodPowerUiId, HudEraId, HudSpeed,
+} from "./types.js";
+export { mountAstroHud, type AstroHudHandle, type AstroHudOptions } from "./hud.js";
+export { createAstroAudio, type AstroAudio, type AstroAudioOptions } from "./audio.js";
+export { ASTRO_HUD_CSS, ASTRO_HUD_STYLE_ID, injectAstroHudStyles } from "./styles.js";
+export { createDefaultHudState, mergeHudState } from "./model.js";
+export {
+  ASTRO_ICON_NAMES, ASTRO_ICON_PATHS, ERA_ICON, POWER_ICON, RESOURCE_ICON, SPEED_ICON, astroIconSvg,
+  type AstroIconName, type AstroIconOptions,
+} from "./icons.js";
+export {
+  CHRONICLE_MAX, DEFAULT_POWER_COSTS, GOD_POWER_HINT_NB, GOD_POWER_IDS, GOD_POWER_LABEL_NB, HUD_ERAS, HUD_ERA_LABEL_NB, HUD_SPEEDS,
+  canAfford, chronicleSignature, eraLabel, formatCompact, formatFaithCost, formatHudDate, formatInteger, formatSpeed,
+  formatTimeOfDay, normalizeChronicle, normalizeSpeed,
+} from "./format.js";
+
+// ---- Milepæl 1 (beholdt for bakoverkompatibilitet) ----
 export interface HudModel {
   readonly clock: Pick<SimClock, "day" | "year" | "timeScale">;
   readonly fps: number;
 }
 
-/** Minimal HUD: writes a status line into the HUD container. */
+/** Minimal HUD from Milestone 1: writes a status line into the container. */
 export function mountHud(container: HTMLElement): { update(model: HudModel): void; dispose(): void } {
   const el = document.createElement("div");
   el.className = "astro-hud-status";
   container.appendChild(el);
   return {
     update(model) {
-      el.textContent = `År ${model.clock.year} · Dag ${model.clock.day} · ${Math.round(model.fps)} FPS`;
+      el.textContent = "År " + model.clock.year + " · Dag " + model.clock.day + " · " + Math.round(model.fps) + " FPS";
     },
     dispose() {
       el.remove();

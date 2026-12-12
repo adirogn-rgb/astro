@@ -1,0 +1,92 @@
+/** Chronicle ring buffer with Norwegian (bokmål) entries. */
+import type { Prng } from "@astro/engine-core";
+import { MAX_CHRONICLE_ENTRIES, type ChronicleCategory, type ChronicleEntry } from "./types.js";
+
+export class Chronicle {
+  private readonly items: ChronicleEntry[] = [];
+  private nextId = 1;
+
+  add(year: number, day: number, category: ChronicleCategory, text: string): ChronicleEntry {
+    const e: ChronicleEntry = { id: this.nextId++, year, day, category, text };
+    this.items.push(e);
+    while (this.items.length > MAX_CHRONICLE_ENTRIES) this.items.shift();
+    return e;
+  }
+
+  get entries(): readonly ChronicleEntry[] {
+    return this.items;
+  }
+
+  /** Total entries ever written. */
+  get totalWritten(): number {
+    return this.nextId - 1;
+  }
+
+  copy(): ChronicleEntry[] {
+    return this.items.map((e) => ({ ...e }));
+  }
+}
+
+/** Pick one template deterministically. */
+export function pick<T>(rng: Prng, list: readonly T[]): T {
+  return list[rng.nextInt(0, list.length - 1)]!;
+}
+
+export const TEXT = {
+  founding: [
+    "De første bosetterne tenner bål ved torget og grunnlegger landsbyen.",
+    "En liten flokk mennesker slår seg ned ved torget. Røyken fra det første bålet stiger mot himmelen.",
+  ],
+  population: (n: number): string[] => [
+    "Landsbyen teller nå " + n + " innbyggere. Det summer av liv mellom husene.",
+    "Barnelatter fyller tunene – landsbyen har vokst til " + n + " sjeler.",
+    n + " mennesker kaller nå landsbyen sitt hjem.",
+  ],
+  harvestGood: [
+    "God høst! Låvene fylles med korn, og ingen skal gå sultne i vinter.",
+    "Åkrene bugner. Bøndene bærer kornet hjem i lange rekker.",
+    "En rik høst gir glede ved bålene, og folk synger langt utover kvelden.",
+  ],
+  fishing: [
+    "Rikt fiske! Båtene kommer tunglastet inn til bryggen.",
+    "Havet er gavmildt i år – fiskehjellene henger fulle.",
+  ],
+  forestry: [
+    "Skogsdriften går godt. Nye tømmerstokker stables opp ved husene.",
+    "Øksehugg runger i skogkanten mens vedstablene vokser.",
+  ],
+  quarry: [
+    "Byggerne bryter ny stein og legger grunnmurer for framtiden.",
+  ],
+  leanSeason: [
+    "En mager sesong. Folk strammer beltet og ser bekymret mot himmelen.",
+  ],
+  newYear: (y: number): string => "Et nytt år begynner – år " + y + " i landsbyens historie.",
+  era: {
+    medieval: "Landsbyen trer inn i Middelalderen! Steinhus, kirker og brosteinsgater tar form.",
+    modern: "Landsbyen trer inn i Moderne tid! Lyset fra lyktene sprer seg langs nye, brede gater.",
+    stone: "Landsbyen vender tilbake til Steinalderens enkle liv.",
+  },
+  god: {
+    spawn_humans: (n: number): string[] => [
+      "Gudene sender " + n + " nye mennesker til verden. De ser seg undrende rundt.",
+      "Et lysskjær fra himmelen – " + n + " nye bosettere står plutselig på bakken.",
+    ],
+    bless: [
+      "Gudene velsigner folket. Et varmt lys senker seg over landsbyen.",
+      "En guddommelig velsignelse fyller hjertene med mot og glede.",
+    ],
+    rain: [
+      "Gudene sender regn. Jorda drikker, og åkrene grønnes på nytt.",
+      "Mørke skyer samler seg, og et velsignet regn faller over markene.",
+    ],
+    raise_land: [
+      "Jorden skjelver, og landet hever seg mot himmelen.",
+      "Med en guddommelig hånd løftes bakken til en ny høyde.",
+    ],
+    lower_land: [
+      "Bakken synker sakte, som om jorden selv puster ut.",
+      "Gudene trykker landet ned, og en ny senkning tar form.",
+    ],
+  },
+} as const;

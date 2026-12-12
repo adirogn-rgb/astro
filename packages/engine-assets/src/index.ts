@@ -77,4 +77,15 @@ export type {
   BatchedBuildingsStats,
 } from "./chunkBatcher.js";
 
+export {
+  HUMAN_MODEL_HEIGHT,
+  HUMAN_TRIANGLE_BUDGET,
+  HUMAN_LUMINANCE_FLOOR,
+  HUMAN_DEFAULT_COLORS,
+  buildHumanModel,
+  createHumanMaterial,
+  createHumanRenderer,
+} from "./humanBuilder.js";
+export type { HumanModelOptions, HumanModelPart, BuiltHumanModel } from "./humanBuilder.js";
+
 export const ENGINE_ASSETS_VERSION = "0.1.0";

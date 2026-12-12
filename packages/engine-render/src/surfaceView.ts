@@ -25,6 +25,37 @@ import {
   SettlementRenderer, nightGlowFromAtmosphere, nightGlowFromHours, prepareSettlement, settlementFocus,
   type SettlementBuildingsFactory, type SettlementEra, type SettlementFocus,
 } from "./settlementRenderer.js";
+import { GodPowerVfxRenderer, type GodPowerVfxKind } from "./humans/godPowerVfx.js";
+import type { HumanRenderer, HumanRenderState } from "./humans/humanRenderer.js";
+
+/** Plain human data accepted by SurfaceView.updateHumans (structurally matches game-astro HumanRenderData). */
+export interface SurfaceHumanInput {
+  x: number;
+  z: number;
+  /** Optional ground height from the simulation (bridge decks); falls back to the terrain. */
+  y?: number;
+  yaw: number;
+  walkPhase: number;
+  role?: string;
+}
+
+/** Active god-power effect (structurally matches game-astro GodPowerEffect). */
+export interface SurfaceGodPowerEffect {
+  id: number;
+  type: string;
+  x: number;
+  z: number;
+  radius: number;
+  startedAt: number;
+  duration: number;
+}
+
+/** A tile height change; accepts both {tx, tz} and game-astro's {tileX, tileZ}. */
+export type SurfaceTileDelta = { tx: number; tz: number; delta: number } | { tileX: number; tileZ: number; delta: number };
+
+/** Largest per-tile change accepted in one applyTerrainDeltas call (world units). */
+export const MAX_TERRAIN_DELTA_PER_EDIT = 6;
+const VFX_KINDS: ReadonlySet<string> = new Set<GodPowerVfxKind>(["bless", "spawn_humans", "rain", "raise_land", "lower_land"]);
 
 export interface SurfaceViewOptions {
   world: GeneratedWorld;
@@ -39,6 +70,8 @@ export interface SurfaceViewOptions {
   settlement?: boolean;
   /** Building mesh factory, e.g. buildBatchedBuildingsMesh from @astro/engine-assets. Default: box fallback. */
   buildings?: SettlementBuildingsFactory;
+  /** Instanced human renderer, e.g. createHumanRenderer() from @astro/engine-assets (injected: no package cycle). */
+  humanRenderer?: HumanRenderer;
 }
 
 export interface SurfaceStats {
@@ -59,6 +92,10 @@ export interface SurfaceStats {
   settlementMeshes: number;
   nightGlow: number;
   era: SettlementEra;
+  /** Humans drawn this frame. */
+  humans: number;
+  /** Active god-power VFX effects. */
+  vfxEffects: number;
 }
 
 /**
@@ -107,8 +144,15 @@ export class SurfaceView implements SceneView {
   private readonly stats: SurfaceStats = {
     drawCalls: 0, triangles: 0, activeChunks: 0, visibleChunks: 0, lodCounts: [0, 0, 0],
     visibleInstances: 0, pendingDirtyChunks: 0, materialsActive: false, atmosphereActive: false,
-    buildings: 0, bridges: 0, settlementMeshes: 0, nightGlow: 0, era: "medieval",
+    buildings: 0, bridges: 0, settlementMeshes: 0, nightGlow: 0, era: "medieval", humans: 0, vfxEffects: 0,
   };
+  private readonly humanR: HumanRenderer | null;
+  private readonly vfx = new GodPowerVfxRenderer();
+  private readonly seenEffects = new Set<number>();
+  private humanStates: HumanRenderState[] = [];
+  private humanYs: number[] = [];
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly ndc = new THREE.Vector2();
   private era: SettlementEra;
   private readonly settlementEnabled: boolean;
   private readonly buildingsFactory: SettlementBuildingsFactory | undefined;
@@ -124,6 +168,9 @@ export class SurfaceView implements SceneView {
     this.stats.era = this.era;
     this.settlementEnabled = options.settlement ?? true;
     this.buildingsFactory = options.buildings;
+    this.humanR = options.humanRenderer ?? null;
+    if (this.humanR) this.scene.add(this.humanR.mesh);
+    this.scene.add(this.vfx.group);
   }
 
   mount(renderer: THREE.WebGLRenderer, viewport: ViewportSize): void {
@@ -273,6 +320,7 @@ export class SurfaceView implements SceneView {
     this.world = world;
     if (!this.renderer) return;
     this.disposeWorld();
+    this.resetLiveLayers();
     if (this.materialsActive && this.terrainMat instanceof materials.TerrainMaterial) {
       materials.setTerrainWaterLevel(this.terrainMat, world.terrain.data.seaLevel);
     }
@@ -285,6 +333,156 @@ export class SurfaceView implements SceneView {
   }
 
   get currentWorld(): GeneratedWorld { return this.world; }
+
+  // ---------------------------------------------------------------------------
+  // Milestone 3: simulation-facing API (humans, god powers, terrain sculpting)
+  // ---------------------------------------------------------------------------
+
+  /** Settlement layout to feed createAstroSimulation (null when the world has no buildable site). */
+  getSettlementLayout(): SettlementLayout | null { return this.layout; }
+
+  /** Terrain height in world units at world (x, z) (bilinear, clamped to the map). */
+  getTerrainHeightAt(x: number, z: number): number {
+    const t = this.world.terrain, ts = t.data.tileSize;
+    const y = t.sampleHeight(x / ts, z / ts);
+    return Number.isFinite(y) ? y : 0;
+  }
+
+  private readonly heightQuery = (x: number, z: number): number => this.getTerrainHeightAt(x, z);
+
+  /** Push the simulation's humans to the instanced renderer (no-op without a humanRenderer). */
+  updateHumans(humans: readonly SurfaceHumanInput[], era: string, _dtSeconds = 0): void {
+    if (!this.humanR) return;
+    const n = Math.min(humans.length, this.humanR.maxHumans);
+    const states = this.humanStates, ys = this.humanYs;
+    while (states.length < n) states.push({ x: 0, z: 0, yaw: 0, walkPhase: 0 });
+    states.length = n; ys.length = n;
+    for (let i = 0; i < n; i++) {
+      const h = humans[i]!, st = states[i]!;
+      st.x = h.x; st.z = h.z; st.yaw = h.yaw; st.walkPhase = h.walkPhase; st.era = era;
+      if (h.role !== undefined) st.role = h.role; else delete st.role;
+      ys[i] = h.y !== undefined && Number.isFinite(h.y) ? h.y : this.getTerrainHeightAt(h.x, h.z);
+    }
+    // HumanRenderer queries ground once per human, in order: serve the simulation heights (bridge decks).
+    let cursor = 0;
+    this.humanR.update(states, (x, z) => (cursor < ys.length ? ys[cursor++]! : this.getTerrainHeightAt(x, z)));
+    this.stats.humans = this.humanR.activeCount;
+  }
+
+  /** Trigger VFX for effects not seen before; forget effects that ended. */
+  syncGodPowerEffects(effects: readonly SurfaceGodPowerEffect[], simTimeSeconds: number): void {
+    const live = new Set<number>();
+    for (const e of effects) {
+      live.add(e.id);
+      if (this.seenEffects.has(e.id)) continue;
+      this.seenEffects.add(e.id);
+      if (!VFX_KINDS.has(e.type)) continue;
+      if (Number.isFinite(simTimeSeconds) && e.startedAt + e.duration < simTimeSeconds) continue;
+      if (!Number.isFinite(e.x) || !Number.isFinite(e.z)) continue;
+      this.vfx.trigger(e.type as GodPowerVfxKind, e.x, e.z, e.radius);
+    }
+    for (const id of this.seenEffects) if (!live.has(id)) this.seenEffects.delete(id);
+  }
+
+  /** Ground reticle under the pointer while a god power is armed. */
+  setGodPowerReticle(x: number, z: number, radius: number, visible: boolean, color?: number): void {
+    if (visible && (!Number.isFinite(x) || !Number.isFinite(z))) visible = false;
+    this.vfx.setReticle(x, z, radius, visible, color);
+  }
+
+  /** Remove all VFX + reticle (e.g. on "Ny verden"). */
+  clearGodPowerEffects(): void {
+    this.vfx.clear();
+    this.vfx.setReticle(0, 0, 1, false);
+    this.seenEffects.clear();
+  }
+
+  private resetLiveLayers(): void {
+    this.clearGodPowerEffects();
+    this.humanR?.update([], this.heightQuery);
+    this.stats.humans = 0;
+    this.stats.vfxEffects = 0;
+  }
+
+  /**
+   * World point under client (pointer/touch) coordinates: ray-marches the heightfield
+   * (water counts as a surface at sea level). Null when the ray misses the map.
+   */
+  pickTerrainPoint(clientX: number, clientY: number): { x: number; y: number; z: number } | null {
+    const el = this.renderer?.domElement;
+    if (!el || !this.rig) return null;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    this.ndc.set(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    this.camera.updateMatrixWorld();
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+    const ray = this.raycaster.ray;
+    return this.marchHeightfield(ray.origin, ray.direction);
+  }
+
+  private marchHeightfield(o: THREE.Vector3, d: THREE.Vector3): { x: number; y: number; z: number } | null {
+    const t = this.world.terrain, ts = t.data.tileSize;
+    const sizeX = t.width * ts, sizeZ = t.depth * ts, sea = t.data.seaLevel;
+    const surf = (x: number, z: number): number => Math.max(this.getTerrainHeightAt(x, z), sea);
+    const inside = (x: number, z: number): boolean => x >= 0 && z >= 0 && x <= sizeX && z <= sizeZ;
+    const step = ts * 0.5;
+    const maxDist = Math.hypot(sizeX, sizeZ) * 2 + Math.abs(o.y) * 2;
+    let prev = 0;
+    let prevAbove = o.y - surf(o.x, o.z) > 0;
+    for (let dist = step; dist <= maxDist; dist += step) {
+      const x = o.x + d.x * dist, y = o.y + d.y * dist, z = o.z + d.z * dist;
+      const above = y - surf(x, z) > 0;
+      if (prevAbove && !above && inside(x, z)) {
+        let lo = prev, hi = dist;
+        for (let i = 0; i < 14; i++) {
+          const mid = (lo + hi) / 2;
+          const mx = o.x + d.x * mid, my = o.y + d.y * mid, mz = o.z + d.z * mid;
+          if (my - surf(mx, mz) > 0) lo = mid; else hi = mid;
+        }
+        const hx = o.x + d.x * hi, hz = o.z + d.z * hi;
+        return { x: hx, y: surf(hx, hz), z: hz };
+      }
+      prevAbove = above;
+      prev = dist;
+      if (d.y >= 0 && y > this.world.heightScale * 2 + sea + 50) break;
+    }
+    return null;
+  }
+
+  /**
+   * Apply gentle tile height changes (raise_land / lower_land) to the terrain heightfield,
+   * refresh slope + water bodies and queue chunk rebuilds (drained in update()).
+   * Returns the number of tiles changed.
+   */
+  applyTerrainDeltas(tileDeltas: ReadonlyArray<SurfaceTileDelta>): number {
+    const t = this.world.terrain;
+    const { width: w, depth: dz, heights } = t.data;
+    let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity, changed = 0;
+    for (const td of tileDeltas) {
+      const x = "tx" in td ? td.tx : td.tileX, z = "tx" in td ? td.tz : td.tileZ;
+      if (!Number.isInteger(x) || !Number.isInteger(z) || x < 0 || z < 0 || x >= w || z >= dz) continue;
+      if (!Number.isFinite(td.delta) || td.delta === 0) continue;
+      const delta = Math.max(-MAX_TERRAIN_DELTA_PER_EDIT, Math.min(MAX_TERRAIN_DELTA_PER_EDIT, td.delta));
+      const i = z * w + x;
+      const next = heights[i]! + delta;
+      if (!Number.isFinite(next)) continue;
+      heights[i] = next;
+      changed++;
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+    }
+    if (changed === 0) return 0;
+    try {
+      t.recomputeSlope();
+      t.rebuildWaterBodies();
+    } catch (err) {
+      console.warn("[astro] water/slope refresh failed after terrain edit", err);
+    }
+    const cx = (minX + maxX) / 2, cz = (minZ + maxZ) / 2;
+    const radius = Math.hypot(maxX - minX, maxZ - minZ) / 2 + 1;
+    t.dirty.markRadiusDirty(cx, cz, radius, { heights: true, water: true, biomes: true });
+    return changed;
+  }
 
   /** Time of day in hours [0, 24). */
   setTimeOfDay(hours: number): void {
@@ -330,6 +528,8 @@ export class SurfaceView implements SceneView {
       }
     }
     if (this.materialsActive && this.waterMat instanceof materials.WaterMaterial) materials.updateWaterTime(this.waterMat, frame.elapsedSeconds);
+    this.vfx.update(dt, this.heightQuery);
+    this.stats.vfxEffects = this.vfx.activeEffectCount;
     // Warm window glow through dusk and night (smooth, driven by sun height).
     this.settlementR?.setNightGlow(glow);
     this.stats.nightGlow = glow;
@@ -357,6 +557,8 @@ export class SurfaceView implements SceneView {
   dispose(): void {
     this.rig?.detach();
     this.disposeWorld();
+    this.vfx.dispose();
+    this.humanR?.dispose();
     this.atmo?.dispose();
     this.fallbackLights?.removeFromParent();
     for (const m of [this.terrainMat, this.waterMat, this.trunkMat, this.crownMat]) m?.dispose();

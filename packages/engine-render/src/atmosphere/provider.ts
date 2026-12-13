@@ -10,4 +10,6 @@ export interface AtmosphereProvider {
   readonly state: AtmosphereState;
   /** Advance atmosphere/weather by `deltaSeconds` of render time. */
   update(deltaSeconds: number, tick: number): void;
+  /** Optional seasonal sun path / sky palette (see AtmosphereSystem.setSeason). */
+  setSeason?(season: "spring" | "summer" | "autumn" | "winter", seasonProgress: number, yearProgress: number): void;
 }

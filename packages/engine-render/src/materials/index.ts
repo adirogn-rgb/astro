@@ -67,6 +67,18 @@ export type { WaterMaterialOptions, WaterUniforms } from "./waterMaterial.js";
 export { FoliageMaterial, createFoliageMaterial, updateFoliageTime, patchFoliageShader } from "./foliageMaterial.js";
 export type { FoliageMaterialOptions, FoliageUniforms } from "./foliageMaterial.js";
 
+export {
+  SUMMER_SEASON_UNIFORMS,
+  SEASON_GLSL_COMMON,
+  applySeasonToAll,
+  applySeasonUniforms,
+  clampSeasonUniforms,
+  createSeasonUniformSet,
+  isSeasonAware,
+  readSeasonUniforms,
+} from "./season.js";
+export type { SeasonAware, SeasonUniformSet, SeasonUniforms } from "./season.js";
+
 export { injectChunk, ShaderInjectionError, linearColor, linearVec3, stripGlslComments } from "./shaderUtils.js";
 
 /** Registry of palettes keyed by {@link PaletteConfig.id}. Pre-filled with the default Earth palette. */

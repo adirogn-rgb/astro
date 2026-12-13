@@ -8,10 +8,15 @@ import type { AtmosphereState, LinearRgb, RenderBudget, WeatherKind } from "../t
 import type { AtmosphereProvider } from "./provider.js";
 import {
   DEFAULT_TIME_OF_DAY,
+  SEASON_NAMES,
+  computeSeasonState,
   evaluateAtmosphere,
   timeDistance,
   wrapTimeOfDay,
   type AtmosphereEvaluation,
+  type SeasonName,
+  type SeasonState,
+  type SeasonVisuals,
   type Vec3,
 } from "./solar.js";
 import { applySkyUniforms, createSkyDome, type SkyDome } from "./skyDome.js";
@@ -33,6 +38,8 @@ export interface AtmosphereSystemOptions {
   readonly envUpdateThreshold?: number;
   /** Set renderer.shadowMap.enabled = true (default true). */
   readonly enableRendererShadows?: boolean;
+  /** PMREM recapture threshold on yearProgress change. Default 0.01. */
+  readonly seasonEnvThreshold?: number;
 }
 
 export interface AtmosphereSystem extends AtmosphereProvider {
@@ -48,6 +55,21 @@ export interface AtmosphereSystem extends AtmosphereProvider {
   setDayLength(seconds: number): void;
   setWeather(kind: WeatherKind): void;
   setViewDistance(distance: number): void;
+  /**
+   * Seasonal sun path, colour temperature and sky palette. 'seasonProgress' in [0, 1]
+   * within the named season; 'yearProgress' (0 = start of spring, 0.25 summer,
+   * 0.5 autumn, 0.75 winter) is used for extra smoothness when it agrees with the season.
+   * Cheap to call every frame: PMREM is only recaptured on a noticeable change.
+   */
+  setSeason(season: SeasonName, seasonProgress: number, yearProgress: number): void;
+  /** Current season state (null until setSeason is called: default equinox look). */
+  getSeason(): SeasonState | null;
+  /**
+   * Material season values ({ snowCoverage, autumnWarmth, springTint }) for the current
+   * season — feed straight into TerrainMaterial / FoliageMaterial / WaterMaterial /
+   * Vegetation / SeasonalWeatherSystem .setSeasonUniforms(). Summer zeros before setSeason.
+   */
+  getSeasonUniforms(): SeasonVisuals;
   /**
    * Advance by deltaSeconds. Accepts either the AtmosphereProvider form
    * update(dt, tick) or update(dt, cameraTarget), or update(dt, tick, cameraTarget).
@@ -169,6 +191,10 @@ export function createAtmosphereSystem(
   let envTarget: THREE.WebGLRenderTarget | null = null;
   let envTime = Number.NaN;
   let envWeather: WeatherKind | null = null;
+  let season: SeasonState | null = null;
+  let envSeasonYear = Number.NaN;
+  let envSeasonName: SeasonName | null = null;
+  const seasonEnvThreshold = Math.max(0.001, options.seasonEnvThreshold ?? 0.01);
 
   const focus = new THREE.Vector3();
   let evaluation = evaluateAtmosphere(timeOfDay, weather);
@@ -242,7 +268,11 @@ export function createAtmosphereSystem(
 
   function refreshEnvironment(force: boolean): void {
     if (!pmrem) return;
-    const stale = force || Number.isNaN(envTime) || envWeather !== weather || timeDistance(envTime, timeOfDay) >= envThreshold;
+    const seasonStale =
+      (season?.season ?? null) !== envSeasonName ||
+      (season !== null && (Number.isNaN(envSeasonYear) || timeDistance(envSeasonYear, season.yearProgress) >= seasonEnvThreshold));
+    const stale =
+      force || seasonStale || Number.isNaN(envTime) || envWeather !== weather || timeDistance(envTime, timeOfDay) >= envThreshold;
     if (!stale) return;
     try {
       const next = pmrem.fromScene(envScene, 0.04, 0.1, 200) as unknown as THREE.WebGLRenderTarget;
@@ -251,6 +281,8 @@ export function createAtmosphereSystem(
       scene.environment = next.texture;
       envTime = timeOfDay;
       envWeather = weather;
+      envSeasonName = season?.season ?? null;
+      envSeasonYear = season?.yearProgress ?? Number.NaN;
     } catch {
       // Context lost or unsupported: keep lights/fog working without IBL.
       pmrem.dispose();
@@ -259,7 +291,7 @@ export function createAtmosphereSystem(
   }
 
   function recompute(forceEnv: boolean): void {
-    evaluation = evaluateAtmosphere(timeOfDay, weather);
+    evaluation = evaluateAtmosphere(timeOfDay, weather, season);
     state = buildState();
     apply();
     refreshEnvironment(forceEnv);
@@ -303,6 +335,18 @@ export function createAtmosphereSystem(
       if (disposed || kind === weather) return;
       weather = kind;
       recompute(true);
+    },
+    setSeason(name: SeasonName, seasonProgress: number, yearProgress: number) {
+      if (disposed) return;
+      const valid = SEASON_NAMES.includes(name) ? name : "summer";
+      season = computeSeasonState(valid, seasonProgress, yearProgress);
+      recompute(false);
+    },
+    getSeason() {
+      return season;
+    },
+    getSeasonUniforms() {
+      return season ? { ...season.visuals } : { snowCoverage: 0, autumnWarmth: 0, springTint: 0 };
     },
     setViewDistance(distance: number) {
       if (disposed || !(distance > 0)) return;

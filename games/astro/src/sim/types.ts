@@ -3,6 +3,7 @@
  * Headless: no Three.js, no DOM, no Math.random / Date.now.
  */
 import type { SettlementLayout } from "@astro/engine-world";
+import { DAYS_PER_SEASON, type SeasonId, type SeasonState } from "./seasons.js";
 
 /** Fixed simulation rate (ticks per second). */
 export const SIM_HZ = 20;
@@ -12,8 +13,8 @@ export const FIXED_DT = 1 / SIM_HZ;
 export const MAX_TICKS_PER_STEP = 40;
 /** Ticks per in-game day (0.5 sim-seconds). */
 export const TICKS_PER_DAY = 10;
-/** Days per in-game year ("day" runs 1..DAYS_PER_YEAR). */
-export const DAYS_PER_YEAR = 360;
+/** Days per in-game year: 4 seasons x 10 days ("day" runs 1..DAYS_PER_YEAR = 40). */
+export const DAYS_PER_YEAR = DAYS_PER_SEASON * 4;
 /** Chronicle ring-buffer size. */
 export const MAX_CHRONICLE_ENTRIES = 40;
 /** Absolute population ceiling (god powers may exceed the cap up to here). */
@@ -165,6 +166,8 @@ export interface SimSnapshot {
   effects: GodPowerEffect[];
   /** Remaining days of the rain fertility boost (0 = none). */
   rainBoostRemaining: number;
+  /** Current season and its visual parameters (snow, autumn warmth, spring tint, axial tilt). */
+  season: SeasonState;
 }
 
 export interface AstroSimOptions {
@@ -180,11 +183,16 @@ export interface AstroSimOptions {
   timeScale?: TimeScale;
   /** Starting resources (merged over defaults). */
   resources?: Partial<SimResources>;
+  /** Start season (default spring, day 1). */
+  initialSeason?: SeasonId;
   /** Automatic era progression (default true). */
   autoEra?: boolean;
 }
 
-/** Thresholds for automatic era progression. */
+/**
+ * Thresholds for automatic era progression. minDays counts total elapsed days since founding
+ * (independent of DAYS_PER_YEAR = 40), so era timing is unchanged by the season calendar.
+ */
 export interface EraRequirement {
   population: number;
   food: number;

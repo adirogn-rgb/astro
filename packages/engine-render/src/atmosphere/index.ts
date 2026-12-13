@@ -16,8 +16,14 @@ export {
   MAX_HEMI_INTENSITY,
   MAX_MOON_INTENSITY,
   MAX_SUN_INTENSITY,
+  SEASON_NAMES,
+  SUMMER_DECLINATION_RAD,
+  WINTER_DECLINATION_RAD,
   WEATHER_PRESETS,
+  computeSeasonState,
+  declinationForYear,
   evaluateAtmosphere,
+  seasonVisualsForYear,
   kelvinToLinearRgb,
   moonDirectionAt,
   sunDirectionAt,
@@ -25,9 +31,18 @@ export {
   timeDistance,
   wrapTimeOfDay,
   type AtmosphereEvaluation,
+  type SeasonName,
+  type SeasonState,
+  type SeasonVisuals,
   type Vec3,
   type WeatherPreset,
 } from "./solar.js";
+export {
+  SeasonalWeatherSystem,
+  SEASONAL_WEATHER_THRESHOLD,
+  type SeasonalWeatherMode,
+  type SeasonalWeatherOptions,
+} from "./seasonalWeather.js";
 export { applySkyUniforms, createSkyDome, createSkyMaterial, type SkyDome } from "./skyDome.js";
 
 /** True once real atmosphere implementations have landed. */

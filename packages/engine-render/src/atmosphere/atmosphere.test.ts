@@ -21,6 +21,13 @@ import {
   type AtmosphereProvider,
 } from "./index.js";
 import type { WeatherKind } from "../types.js";
+import {
+  SEASONAL_WEATHER_THRESHOLD,
+  SeasonalWeatherSystem,
+  computeSeasonState,
+  seasonVisualsForYear,
+  type SeasonName,
+} from "./index.js";
 
 const warmth = (c: LinearRgb): number => c[0] / Math.max(c[2], 1e-4);
 const luma = (c: LinearRgb): number => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
@@ -337,5 +344,187 @@ describe("golden hour and sunset window (17:30–18:30 / 05:30–06:30)", () => 
     expect(sys.getState().timeOfDay).toBeCloseTo(0.7625, 10);
     sys.dispose();
     m.dispose();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Seasons
+// ---------------------------------------------------------------------------
+
+describe("seasons: sun path, colour and sky palette", () => {
+  const mid: Record<SeasonName, number> = { spring: 0.125, summer: 0.375, autumn: 0.625, winter: 0.875 };
+  const st = (s: SeasonName) => computeSeasonState(s, 0.5, mid[s]);
+  const noonDeg = (s: SeasonName) => (evaluateAtmosphere(0.5, "clear", st(s)).sunElevation * 180) / Math.PI;
+
+  it("default (no season) is unchanged equinox behaviour", () => {
+    const a = evaluateAtmosphere(0.5);
+    expect(a.season).toBeNull();
+    expect((a.sunElevation * 180) / Math.PI).toBeCloseTo(52, 6);
+    expect(Math.abs(sunDirectionAt(0.25).y)).toBeLessThan(1e-9);
+  });
+
+  it("summer sun is high, winter sun is low and arctic", () => {
+    expect(noonDeg("summer")).toBeGreaterThan(64);
+    expect(noonDeg("spring")).toBeGreaterThan(noonDeg("autumn"));
+    expect(noonDeg("summer")).toBeGreaterThan(noonDeg("spring"));
+    expect(noonDeg("autumn")).toBeGreaterThan(noonDeg("winter"));
+    expect(noonDeg("winter")).toBeLessThan(32);
+    expect(noonDeg("winter")).toBeGreaterThan(20);
+    // Short winter days, long summer days.
+    const sunsetOf = (s: SeasonName) => {
+      for (let t = 0.5; t < 1; t += 0.0005) if (evaluateAtmosphere(t, "clear", st(s)).sunDirection.y < 0) return t;
+      return 1;
+    };
+    expect(sunsetOf("summer")).toBeGreaterThan(0.77);
+    expect(sunsetOf("winter")).toBeLessThan(0.71);
+  });
+
+  it("golden autumn sun is warmer, winter daylight is cooler", () => {
+    const k = (s: SeasonName) => evaluateAtmosphere(0.4, "clear", st(s)).sunKelvin;
+    const kNoSeason = evaluateAtmosphere(0.4).sunKelvin;
+    expect(k("autumn")).toBeLessThan(kNoSeason);
+    const noonK = (s: SeasonName) => evaluateAtmosphere(0.5, "clear", st(s)).sunKelvin;
+    expect(noonK("winter")).toBeGreaterThan(noonK("autumn"));
+    expect(warmth(evaluateAtmosphere(0.5, "clear", st("autumn")).glowColor)).toBeGreaterThan(0);
+    const g = evaluateAtmosphere(0.5, "clear", st("autumn")).glowColor;
+    expect(g[1]).toBeGreaterThan(evaluateAtmosphere(0.5).glowColor[1]); // more golden
+  });
+
+  it("winter dusk is a deep cool blue-violet", () => {
+    const w = st("winter");
+    let set = 0.69;
+    for (let t = 0.6; t < 0.8; t += 0.0005) if (evaluateAtmosphere(t, "clear", w).sunDirection.y < 0) { set = t; break; }
+    const dusk = evaluateAtmosphere(set + 0.035, "clear", w);
+    expect(dusk.blueHour).toBeGreaterThan(0.5);
+    expect(dusk.zenithColor[2]).toBeGreaterThan(dusk.zenithColor[1] * 2);
+    expect(dusk.horizonColor[2]).toBeGreaterThan(dusk.horizonColor[1]); // violet tint on horizon
+  });
+
+  it("season curves are continuous across season boundaries", () => {
+    const a = computeSeasonState("spring", 1, 0.25);
+    const b = computeSeasonState("summer", 0, 0.25);
+    expect(a.yearProgress).toBeCloseTo(b.yearProgress, 9);
+    expect(a.declination).toBeCloseTo(b.declination, 9);
+    let prev = seasonVisualsForYear(0);
+    for (let y = 0.002; y < 1; y += 0.002) {
+      const v = seasonVisualsForYear(y);
+      expect(Math.abs(v.snowCoverage - prev.snowCoverage)).toBeLessThan(0.06);
+      expect(Math.abs(v.autumnWarmth - prev.autumnWarmth)).toBeLessThan(0.06);
+      expect(Math.abs(v.springTint - prev.springTint)).toBeLessThan(0.06);
+      prev = v;
+    }
+    expect(st("winter").visuals.snowCoverage).toBe(1);
+    expect(st("autumn").visuals.autumnWarmth).toBe(1);
+    expect(st("spring").visuals.springTint).toBe(1);
+    expect(st("summer").visuals).toEqual({ snowCoverage: 0, autumnWarmth: 0, springTint: 0 });
+    const w = st("winter").weights;
+    expect(w.winter + w.spring + w.summer + w.autumn).toBeCloseTo(1, 9);
+    // Inconsistent yearProgress falls back to the season name.
+    expect(computeSeasonState("winter", 0.5, 0.3).yearProgress).toBeCloseTo(0.875, 9);
+  });
+
+  it("ACES caps hold over a whole day in all four seasons and weathers", () => {
+    const weathers: WeatherKind[] = ["clear", "overcast", "storm", "snow", "fog"];
+    for (const s of ["spring", "summer", "autumn", "winter"] as const) {
+      for (const w of weathers) {
+        for (let i = 0; i <= 96; i++) {
+          const e = evaluateAtmosphere(i / 96, w, st(s));
+          expect(e.sunIntensity).toBeLessThanOrEqual(MAX_SUN_INTENSITY);
+          expect(e.hemiIntensity).toBeLessThanOrEqual(MAX_HEMI_INTENSITY);
+          expect(e.envIntensity).toBeLessThanOrEqual(MAX_ENV_INTENSITY);
+          expect(e.moonIntensity).toBeLessThanOrEqual(MAX_MOON_INTENSITY);
+          expect(e.sunIntensity + e.hemiIntensity).toBeLessThan(4);
+          for (const c of [...e.zenithColor, ...e.horizonColor, ...e.fogColor, ...e.glowColor, ...e.sunColor, ...e.groundColor]) {
+            expect(Number.isFinite(c)).toBe(true);
+            expect(c).toBeGreaterThanOrEqual(0);
+            expect(c).toBeLessThanOrEqual(1);
+          }
+        }
+      }
+    }
+  });
+
+  it("AtmosphereSystem.setSeason drives the sun and exposes material season values", () => {
+    const sys = createAtmosphereSystem(mockRenderer(), new THREE.Scene(), MOBILE_RENDER_BUDGET, { dayLengthSeconds: 0, timeOfDay: 0.5 });
+    expect(sys.getSeason()).toBeNull();
+    expect(sys.getSeasonUniforms()).toEqual({ snowCoverage: 0, autumnWarmth: 0, springTint: 0 });
+    sys.setSeason("summer", 0.5, 0.375);
+    const summerY = sys.getState().sunDirection.y;
+    sys.setSeason("winter", 0.5, 0.875);
+    expect(sys.getState().sunDirection.y).toBeLessThan(summerY - 0.3);
+    expect(sys.getSeason()?.season).toBe("winter");
+    expect(sys.getSeasonUniforms().snowCoverage).toBe(1);
+    sys.setSeason("bogus" as SeasonName, 0.5, 0.375);
+    expect(sys.getSeason()?.season).toBe("summer");
+    const provider: AtmosphereProvider = sys;
+    expect(typeof provider.setSeason).toBe("function");
+    sys.dispose();
+  });
+});
+
+describe("SeasonalWeatherSystem", () => {
+  it("is hidden in summer and spring (0 GPU cost)", () => {
+    const w = new SeasonalWeatherSystem();
+    expect(w.object).toBe(w.points);
+    expect(w.points).toBeInstanceOf(THREE.Points);
+    expect(w.count).toBeGreaterThanOrEqual(900);
+    expect(w.count).toBeLessThanOrEqual(1200);
+    expect(w.object.visible).toBe(false);
+    w.setSeasonUniforms({ snowCoverage: 0, autumnWarmth: 0, springTint: 0 });
+    expect(w.object.visible).toBe(false);
+    w.setSeasonUniforms({ springTint: 1 });
+    expect(w.object.visible).toBe(false);
+    w.setSeasonUniforms({ snowCoverage: SEASONAL_WEATHER_THRESHOLD, autumnWarmth: SEASONAL_WEATHER_THRESHOLD });
+    expect(w.object.visible).toBe(false);
+    expect(w.mode).toBe("none");
+    w.dispose();
+  });
+
+  it("snow mode above 0.35 snow, ramping to full strength", () => {
+    const w = new SeasonalWeatherSystem({ count: 1000 });
+    w.setSeasonUniforms({ snowCoverage: 0.5, autumnWarmth: 0.9, springTint: 0 });
+    expect(w.mode).toBe("snow");
+    expect(w.object.visible).toBe(true);
+    const half = w.opacity;
+    w.setSeasonUniforms({ snowCoverage: 1 });
+    expect(w.opacity).toBeGreaterThan(half);
+    expect(w.opacity).toBeCloseTo(1, 6);
+    expect(w.material.uniforms["uMode"]!.value).toBe(0);
+    expect(w.geometry.drawRange.count).toBe(1000);
+    w.dispose();
+  });
+
+  it("leaf mode in autumn when snow does not dominate", () => {
+    const w = new SeasonalWeatherSystem({ count: 1000 });
+    w.setSeasonUniforms({ snowCoverage: 0.2, autumnWarmth: 0.8, springTint: 0 });
+    expect(w.mode).toBe("leaves");
+    expect(w.object.visible).toBe(true);
+    expect(w.material.uniforms["uMode"]!.value).toBe(1);
+    expect(w.geometry.drawRange.count).toBeLessThan(1000);
+    w.dispose();
+  });
+
+  it("update animates via uniforms only, follows the centre, and disposes cleanly", () => {
+    const scene = new THREE.Scene();
+    const w = new SeasonalWeatherSystem({ count: 64, areaSize: 50, height: 20 });
+    w.attach(scene);
+    expect(scene.children).toContain(w.object);
+    const posBefore = (w.geometry.getAttribute("position").array as Float32Array).slice();
+    w.update(0.1, { x: 5, y: 2, z: -3 });
+    w.update(0.1);
+    expect(w.material.uniforms["uTime"]!.value).toBeCloseTo(0.2, 9);
+    const c = w.material.uniforms["uCenter"]!.value as THREE.Vector3;
+    expect([c.x, c.y, c.z]).toEqual([5, 2, -3]);
+    expect(Array.from(w.geometry.getAttribute("position").array as Float32Array)).toEqual(Array.from(posBefore));
+    w.setWeatherState({ wind: { x: 0, z: 1, speed: 6 } });
+    expect((w.material.uniforms["uWind"]!.value as THREE.Vector2).y).toBeGreaterThan(0);
+    let geoDisposed = false;
+    let matDisposed = false;
+    w.geometry.addEventListener("dispose", () => (geoDisposed = true));
+    w.material.addEventListener("dispose", () => (matDisposed = true));
+    w.dispose();
+    expect(geoDisposed && matDisposed).toBe(true);
+    expect(scene.children).not.toContain(w.object);
+    expect(() => w.update(0.1)).not.toThrow();
   });
 });

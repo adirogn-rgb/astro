@@ -4,7 +4,28 @@
  * Pure strings, no DOM: safe in Node/tests. Every icon inherits colour via `currentColor`
  * and is decorative (`aria-hidden="true"`) — the surrounding control carries the norsk label.
  */
-import type { AstroHudResources, GodPowerUiId, HudEraId, HudSpeed } from "./types.js";
+import type { AstroHudResources, GodPowerUiId, HudEraId, HudSeason, HudSpeed, HudViewMode } from "./types.js";
+
+/** Rounds to one decimal for compact path strings. */
+const r1 = (n: number): string => String(Math.round(n * 10) / 10);
+
+/** Six-armed snowflake: spoke + outward-opening «V» branch on every arm (computed, perfectly symmetric). */
+function snowflakePath(): string {
+  const pt = (angleDeg: number, along: number, side: number): string => {
+    const a = (angleDeg * Math.PI) / 180;
+    // «along» går ut langs armen (0° = opp), «side» er sideforskyvning.
+    const x = 12 + along * Math.sin(a) + side * Math.cos(a);
+    const y = 12 - along * Math.cos(a) + side * Math.sin(a);
+    return r1(x) + " " + r1(y);
+  };
+  let d = "";
+  for (let k = 0; k < 6; k++) {
+    const ang = k * 60;
+    d += "<path d=\"M12 12L" + pt(ang, 9, 0) + "\"/>";
+    d += "<path d=\"M" + pt(ang, 7.4, -2.3) + "L" + pt(ang, 5.4, 0) + "L" + pt(ang, 7.4, 2.3) + "\"/>";
+  }
+  return d;
+}
 
 /** Inner SVG markup (paths only) for every icon in the set. */
 export const ASTRO_ICON_PATHS = {
@@ -57,6 +78,27 @@ export const ASTRO_ICON_PATHS = {
   time: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   stats: '<path d="M3 20.5h18"/><path d="M6 17v-5"/><path d="M10.5 17V7"/><path d="M15 17v-7.5"/><path d="M19.5 17V4.5"/>',
   era: '<path d="M12 3.5 20 8l-8 4.5L4 8z"/><path d="m4 12 8 4.5 8-4.5"/><path d="m4 16 8 4.5 8-4.5"/>',
+  lock: '<rect x="5.5" y="10.5" width="13" height="9.5" rx="2.2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/><path d="M12 14.4v2"/>',
+  // ---- Klode / overflate ----
+  globe:
+    '<circle cx="12" cy="12" r="8.6"/><path d="M3.4 12h17.2"/>' +
+    '<path d="M12 3.4c2.4 2.4 3.6 5.3 3.6 8.6s-1.2 6.2-3.6 8.6c-2.4-2.4-3.6-5.3-3.6-8.6S9.6 5.8 12 3.4z"/>' +
+    '<path d="M5.1 7.6c4.2 1.5 9.6 1.5 13.8 0"/><path d="M5.1 16.4c4.2-1.5 9.6-1.5 13.8 0"/>',
+  island:
+    '<path d="M3.5 16.6 9 8.2l3.3 4.7 2.2-2.9 6 6.6z"/><circle cx="17.6" cy="5.8" r="1.6"/>' +
+    '<path d="M3 19.9c1.5 0 1.5-1.1 3-1.1s1.5 1.1 3 1.1 1.5-1.1 3-1.1 1.5 1.1 3 1.1 1.5-1.1 3-1.1 1.5 1.1 3 1.1"/>',
+  // ---- Årstider ----
+  seasonSpring:
+    '<circle cx="12" cy="9.5" r="1.5"/><circle cx="12" cy="5.1" r="2.3"/><circle cx="16.2" cy="8.1" r="2.3"/>' +
+    '<circle cx="14.6" cy="13.1" r="2.3"/><circle cx="9.4" cy="13.1" r="2.3"/><circle cx="7.8" cy="8.1" r="2.3"/>' +
+    '<path d="M12 15.6V21.5"/><path d="M12 19.2c2.4 0 3.8-1 4.2-3-2.4 0-3.8 1-4.2 3z"/>',
+  seasonSummer:
+    '<circle cx="12" cy="12" r="3.9"/><path d="M12 2.6v2.3"/><path d="M12 19.1v2.3"/><path d="M2.6 12h2.3"/><path d="M19.1 12h2.3"/>' +
+    '<path d="m5.4 5.4 1.6 1.6"/><path d="m17 17 1.6 1.6"/><path d="m5.4 18.6 1.6-1.6"/><path d="m17 7 1.6-1.6"/>',
+  seasonAutumn:
+    '<path d="M4.5 19.5C4 11 8.5 5 19.5 4.5c.4 10-4.6 15.4-15 15z"/><path d="M4.5 19.5 16 8"/><path d="M4.5 19.5 3 21"/>' +
+    '<path d="M9 15h2.8"/><path d="M9 15v-2.8"/><path d="M12.4 11.6h2.2"/><path d="M12.4 11.6V9.4"/>',
+  seasonWinter: snowflakePath(),
 } as const;
 
 export type AstroIconName = keyof typeof ASTRO_ICON_PATHS;
@@ -84,6 +126,20 @@ export const POWER_ICON: Readonly<Record<GodPowerUiId, AstroIconName>> = {
   rain: "rain",
   raise_land: "raise_land",
   lower_land: "lower_land",
+};
+
+/** Årstid → ikon. */
+export const SEASON_ICON: Readonly<Record<HudSeason, AstroIconName>> = {
+  spring: "seasonSpring",
+  summer: "seasonSummer",
+  autumn: "seasonAutumn",
+  winter: "seasonWinter",
+};
+
+/** Ikonet på Klode/Overflate-knappen: viser målet (overflate → klode-ikon, klode → øy-ikon). */
+export const VIEW_MODE_ICON: Readonly<Record<HudViewMode, AstroIconName>> = {
+  surface: "globe",
+  globe: "island",
 };
 
 export const SPEED_ICON: Readonly<Record<HudSpeed, AstroIconName>> = {

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { OccupancyFlag, generateDemoSettlement, generateWorld, type SettlementLayout } from "@astro/engine-world";
 import {
+  DAYS_PER_SEASON, DAYS_PER_YEAR, GLOBE_LANDING_SITES, SEASON_LABELS_NB, SEASON_MODIFIERS, SEASON_ORDER,
+  computeSeasonState, getSeasonModifiers, seasonForYearProgress, seasonIndexForDay, type SeasonId,
   ERA_REQUIREMENTS, GOD_POWER_COSTS, MAX_SHEEP, GOD_POWER_IDS, GOD_POWER_META, MAX_CHRONICLE_ENTRIES, TICKS_PER_DAY,
   createAstroSimulation, type AstroSimulation, type GodPowerId, type SimSnapshot,
 } from "../index.js";
@@ -133,7 +135,7 @@ describe("AstroSimulation — clock & timeScale", () => {
     expect(sim.getSnapshot().day).toBe(1);
     sim.stepTicks(TICKS_PER_DAY * 10);
     expect(sim.getSnapshot().day).toBe(11);
-    sim.stepTicks(TICKS_PER_DAY * 350);
+    sim.stepTicks(TICKS_PER_DAY * 30);
     const s = sim.getSnapshot();
     expect(s.year).toBe(2);
     expect(s.day).toBe(1);
@@ -169,10 +171,11 @@ describe("AstroSimulation — eras", () => {
     let ticks = 0;
     while (sim.era === "stone" && ticks < 4000) { sim.stepTick(); ticks++; }
     expect(sim.era).toBe("medieval");
+    const eraTexts: string[] = sim.getChronicle().filter((e) => e.category === "era").map((e) => e.text);
     expect(sim.populationCap).toBeGreaterThan(capStone);
     while (sim.era === "medieval" && ticks < 12000) { sim.stepTick(); ticks++; }
     expect(sim.era).toBe("modern");
-    const eraTexts = sim.getChronicle().filter((e) => e.category === "era").map((e) => e.text);
+    eraTexts.push(...sim.getChronicle().filter((e) => e.category === "era").map((e) => e.text));
     expect(eraTexts).toContain("Landsbyen trer inn i Middelalderen! Steinhus, kirker og brosteinsgater tar form.");
     expect(eraTexts.some((t) => t.startsWith("Landsbyen trer inn i Moderne tid!"))).toBe(true);
   });
@@ -470,6 +473,7 @@ describe("AstroSimulation — wildlife", () => {
   it("bless can add 1–2 lambs below the sheep cap and never exceeds it", () => {
     const sim = createAstroSimulation({ layout: layoutA, resources: { faith: 250 } });
     const sheepCount = (): number => sim.getAnimals().filter((a) => a.species === "sheep").length;
+    sim.setSeason("summer");
     const first = sim.getAnimals().find((a) => a.species === "sheep")!;
     const n0 = sheepCount();
     const r = sim.applyGodPower("bless", first.x, first.z);
@@ -541,5 +545,237 @@ describe("AstroSimulation — wildlife", () => {
     expect(JSON.stringify(a.getHumans())).toBe(JSON.stringify(b.getHumans()));
     expect(a.getSnapshot()).toEqual(b.getSnapshot());
     expect(a.getAnimals().length).toBeGreaterThan(0);
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Seasons & globe landing sites
+// ---------------------------------------------------------------------------
+
+describe("seasons — pure functions", () => {
+  it("uses 10 days per season and a 40-day year", () => {
+    expect(DAYS_PER_SEASON).toBe(10);
+    expect(DAYS_PER_YEAR).toBe(40);
+    expect(SEASON_ORDER).toEqual(["spring", "summer", "autumn", "winter"]);
+    expect(SEASON_LABELS_NB).toEqual({ spring: "Vår", summer: "Sommer", autumn: "Høst", winter: "Vinter" });
+    expect(seasonForYearProgress(0)).toBe("spring");
+    expect(seasonForYearProgress(0.2499)).toBe("spring");
+    expect(seasonForYearProgress(0.25)).toBe("summer");
+    expect(seasonForYearProgress(0.5)).toBe("autumn");
+    expect(seasonForYearProgress(0.75)).toBe("winter");
+    expect(seasonForYearProgress(0.9999)).toBe("winter");
+    expect(computeSeasonState(0.375).seasonProgress).toBeCloseTo(0.5, 9);
+    expect(computeSeasonState(0.375).labelNb).toBe("Sommer");
+    const days = [1, 10, 11, 20, 21, 30, 31, 40].map((d) => SEASON_ORDER[seasonIndexForDay(d)]);
+    expect(days).toEqual(["spring", "spring", "summer", "summer", "autumn", "autumn", "winter", "winter"]);
+  });
+
+  it("has smooth, bounded seasonal curves that peak in their season", () => {
+    expect(computeSeasonState(0.375).snowCoverage).toBe(0);
+    for (let p = 0.25; p < 0.55; p += 0.01) expect(computeSeasonState(p).snowCoverage).toBe(0);
+    expect(computeSeasonState(0.875).snowCoverage).toBeCloseTo(1, 9);
+    expect(computeSeasonState(0.7).snowCoverage).toBeGreaterThan(0.2);
+    expect(computeSeasonState(0.7).snowCoverage).toBeLessThan(0.99);
+    expect(computeSeasonState(0.125).snowCoverage).toBeGreaterThan(0);
+    expect(computeSeasonState(0.125).snowCoverage).toBeLessThan(0.5);
+    expect(computeSeasonState(0.625).autumnWarmth).toBeCloseTo(1, 9);
+    for (const p of [0, 0.125, 0.375, 0.875]) expect(computeSeasonState(p).autumnWarmth).toBe(0);
+    expect(computeSeasonState(0.125).springTint).toBeCloseTo(1, 9);
+    for (const p of [0.375, 0.625, 0.875, 0]) expect(computeSeasonState(p).springTint).toBe(0);
+    const tilt = 23.4 * Math.PI / 180;
+    expect(computeSeasonState(0.375).axialTiltRad).toBeCloseTo(tilt, 9);
+    expect(computeSeasonState(0.875).axialTiltRad).toBeCloseTo(-tilt, 9);
+    expect(computeSeasonState(0.125).axialTiltRad).toBeCloseTo(0, 9);
+    expect(computeSeasonState(0.625).axialTiltRad).toBeCloseTo(0, 9);
+    for (let p = 0; p < 1; p += 0.005) {
+      const s = computeSeasonState(p);
+      for (const v of [s.snowCoverage, s.autumnWarmth, s.springTint, s.seasonProgress, s.yearProgress]) {
+        expect(v).toBeGreaterThanOrEqual(0);
+        expect(v).toBeLessThanOrEqual(1);
+      }
+      expect(Math.abs(s.axialTiltRad)).toBeLessThanOrEqual(tilt + 1e-12);
+    }
+  });
+
+  it("has no jumps over the new year or anywhere else", () => {
+    const a = computeSeasonState(0.999), b = computeSeasonState(0.001);
+    expect(Math.abs(a.snowCoverage - b.snowCoverage)).toBeLessThan(0.01);
+    expect(Math.abs(a.springTint - b.springTint)).toBeLessThan(0.01);
+    expect(Math.abs(a.autumnWarmth - b.autumnWarmth)).toBeLessThan(0.01);
+    expect(Math.abs(a.axialTiltRad - b.axialTiltRad)).toBeLessThan(0.01);
+    expect(computeSeasonState(1.25)).toEqual(computeSeasonState(0.25));
+    let prev = computeSeasonState(0);
+    for (let i = 1; i <= 4000; i++) {
+      const s = computeSeasonState(i / 4000);
+      expect(Math.abs(s.snowCoverage - prev.snowCoverage)).toBeLessThan(0.01);
+      expect(Math.abs(s.autumnWarmth - prev.autumnWarmth)).toBeLessThan(0.01);
+      expect(Math.abs(s.springTint - prev.springTint)).toBeLessThan(0.01);
+      expect(Math.abs(s.axialTiltRad - prev.axialTiltRad)).toBeLessThan(0.01);
+      prev = s;
+    }
+  });
+});
+
+describe("AstroSimulation — seasons", () => {
+  it("cycles spring → summer → autumn → winter → spring with the 40-day year", () => {
+    const sim = createAstroSimulation({ layout: layoutA, autoEra: false });
+    expect(sim.getSeason().season).toBe("spring");
+    expect(sim.getSnapshot().season.season).toBe("spring");
+    const seen: string[] = ["spring"];
+    for (let d = 1; d <= 40; d++) {
+      sim.stepTicks(TICKS_PER_DAY);
+      const s = sim.getSeason().season;
+      if (s !== seen.at(-1)) seen.push(s);
+    }
+    expect(seen).toEqual(["spring", "summer", "autumn", "winter", "spring"]);
+    const snap = sim.getSnapshot();
+    expect(snap.year).toBe(2);
+    expect(snap.day).toBe(1);
+    // Exact boundaries.
+    const s2 = createAstroSimulation({ layout: layoutA });
+    s2.stepTicks(TICKS_PER_DAY * 10 - 1);
+    expect(s2.getSeason().season).toBe("spring");
+    s2.stepTicks(1);
+    expect(s2.day).toBe(11);
+    expect(s2.getSeason().season).toBe("summer");
+  });
+
+  it("setSeason / cycleSeason jump with visible parameters, keep year + resources and chronicle it", () => {
+    const sim = createAstroSimulation({ layout: layoutA });
+    sim.stepTicks(TICKS_PER_DAY * 2 + 3);
+    const before = sim.getSnapshot();
+    const w = sim.setSeason("winter");
+    expect(w.season).toBe("winter");
+    expect(w.labelNb).toBe("Vinter");
+    expect(w.snowCoverage).toBeGreaterThan(0.6);
+    expect(sim.day).toBeGreaterThanOrEqual(31);
+    expect(sim.day).toBeLessThanOrEqual(40);
+    const a = sim.setSeason("autumn");
+    expect(a.season).toBe("autumn");
+    expect(a.autumnWarmth).toBeGreaterThan(0.6);
+    expect(a.snowCoverage).toBe(0);
+    const sp = sim.setSeason("spring");
+    expect(sp.season).toBe("spring");
+    expect(sp.springTint).toBeGreaterThan(0.4);
+    const su = sim.setSeason("summer");
+    expect(su.season).toBe("summer");
+    expect(su.snowCoverage).toBe(0);
+    const after = sim.getSnapshot();
+    expect(after.year).toBe(before.year);
+    expect(after.totalDays).toBe(before.totalDays);
+    expect(after.resources).toEqual(before.resources);
+    expect(after.season.season).toBe("summer");
+    const lines = sim.getChronicle().filter((e) => e.category === "settlement").map((e) => e.text);
+    expect(lines.some((t) => /Vinteren|Frosten|Snøen/.test(t))).toBe(true);
+    expect(lines.some((t) => /Høsten|Kornet|gule blader/.test(t))).toBe(true);
+    expect(lines.some((t) => /Våren|Bekkene|Lerka/.test(t))).toBe(true);
+    expect(lines.some((t) => /Sommeren|Lyse netter|Solen står/.test(t))).toBe(true);
+    // Same season again: no new chronicle entry.
+    const n = sim.getChronicle().length;
+    sim.setSeason("summer");
+    expect(sim.getChronicle().length).toBe(n);
+    // Cycle order.
+    sim.setSeason("spring");
+    expect(sim.cycleSeason().season).toBe("summer");
+    expect(sim.cycleSeason().season).toBe("autumn");
+    expect(sim.cycleSeason().season).toBe("winter");
+    expect(sim.cycleSeason().season).toBe("spring");
+    expect(sim.getSnapshot().year).toBe(before.year);
+    expect(createAstroSimulation({ layout: layoutA, initialSeason: "autumn" }).getSeason().season).toBe("autumn");
+  });
+
+  it("writes Norwegian chronicle entries at natural season changes", () => {
+    const sim = createAstroSimulation({ layout: layoutA });
+    sim.stepTicks(TICKS_PER_DAY * 11);
+    expect(sim.getChronicle().some((e) => /Sommeren|Lyse netter|Solen står/.test(e.text))).toBe(true);
+    sim.stepTicks(TICKS_PER_DAY * 10);
+    expect(sim.getChronicle().some((e) => /Høsten|Kornet|gule blader/.test(e.text))).toBe(true);
+    sim.stepTicks(TICKS_PER_DAY * 10);
+    expect(sim.getChronicle().some((e) => /Vinteren legger et hvitt teppe/.test(e.text) || /Frosten|Snøen knirker/.test(e.text))).toBe(true);
+  });
+
+  it("season modifiers: summer out-produces winter, autumn boosts wood, spring blesses extra lambs", () => {
+    expect(SEASON_MODIFIERS.spring.foodMult).toBe(1.15);
+    expect(SEASON_MODIFIERS.summer.foodMult).toBe(1.25);
+    expect(SEASON_MODIFIERS.autumn.foodMult).toBe(1.2);
+    expect(SEASON_MODIFIERS.autumn.woodMult).toBe(1.2);
+    expect(SEASON_MODIFIERS.winter.foodMult).toBe(0.75);
+    expect(getSeasonModifiers("winter")).toBe(SEASON_MODIFIERS.winter);
+    const gain = (season: SeasonId, key: "food" | "wood"): number => {
+      const sim = createAstroSimulation({ layout: layoutA, autoEra: false, initialSeason: season, resources: { food: 1000, wood: 0 } });
+      sim.stepTicks(TICKS_PER_DAY * 2); // let days settle inside the season
+      const r0 = sim.getSnapshot().resources[key];
+      // measure exactly 4 days inside the season (days 6..9 of the season)
+      sim.stepTicks(TICKS_PER_DAY * 4);
+      return sim.getSnapshot().resources[key] - r0;
+    };
+    // Same layout/seed: only the season differs (food has constant consumption, so compare net production).
+    expect(gain("summer", "food")).toBeGreaterThan(gain("winter", "food"));
+    expect(gain("spring", "food")).toBeGreaterThan(gain("winter", "food"));
+    expect(gain("autumn", "wood")).toBeGreaterThan(gain("summer", "wood"));
+
+    const lambs = (season: SeasonId): number[] => {
+      const out: number[] = [];
+      for (let k = 0; k < 6; k++) {
+        const sim = createAstroSimulation({ layout: layoutA, seed: 100 + k, resources: { faith: 250 } });
+        sim.setSeason(season);
+        const sheep = sim.getAnimals().find((a) => a.species === "sheep")!;
+        const r = sim.applyGodPower("bless", sheep.x, sheep.z);
+        out.push(r.spawnedAnimalIds?.length ?? 0);
+      }
+      return out;
+    };
+    const spring = lambs("spring"), summer = lambs("summer");
+    expect(Math.min(...spring)).toBeGreaterThanOrEqual(2);
+    expect(Math.max(...spring)).toBeLessThanOrEqual(3);
+    expect(Math.max(...summer)).toBeLessThanOrEqual(2);
+    // Spring never exceeds MAX_SHEEP.
+    const sim = createAstroSimulation({ layout: layoutA, resources: { faith: 250 } });
+    sim.setSeason("spring");
+    const s0 = sim.getAnimals().find((a) => a.species === "sheep")!;
+    for (let i = 0; i < 24; i++) { sim.applyGodPower("bless", s0.x, s0.z); sim.stepTicks(5); }
+    expect(sim.getAnimals().filter((a) => a.species === "sheep").length).toBe(MAX_SHEEP);
+  });
+
+  it("is deterministic with season changes", () => {
+    const make = (): AstroSimulation => createAstroSimulation({ layout: layoutA, seed: 11, resources: { faith: 200 } });
+    const a = make(), b = make();
+    for (const sim of [a, b]) {
+      sim.stepTicks(250);
+      sim.cycleSeason();
+      sim.stepTicks(300);
+      sim.setSeason("winter");
+      sim.applyGodPower("bless", layoutA.center.x, layoutA.center.z);
+      sim.stepTicks(300);
+    }
+    expect(JSON.stringify(a.getSnapshot())).toBe(JSON.stringify(b.getSnapshot()));
+  });
+});
+
+describe("GLOBE_LANDING_SITES", () => {
+  it("has 5 valid regions with Nordfjord as the unlocked home", () => {
+    expect(GLOBE_LANDING_SITES.length).toBe(5);
+    expect(GLOBE_LANDING_SITES.map((s) => s.id)).toEqual(["nordfjord", "alps", "sahara", "kyoto", "patagonia"]);
+    expect(new Set(GLOBE_LANDING_SITES.map((s) => s.id)).size).toBe(5);
+    for (const s of GLOBE_LANDING_SITES) {
+      expect(s.lat).toBeGreaterThanOrEqual(-90);
+      expect(s.lat).toBeLessThanOrEqual(90);
+      expect(s.lon).toBeGreaterThanOrEqual(-180);
+      expect(s.lon).toBeLessThanOrEqual(180);
+      expect(s.nameNb.length).toBeGreaterThan(2);
+      expect(s.regionNb.length).toBeGreaterThan(2);
+      expect(s.descriptionNb.length).toBeGreaterThan(20);
+      expect(s.biome).toMatch(/^[a-z_]+$/);
+    }
+    const home = GLOBE_LANDING_SITES.find((s) => s.id === "nordfjord")!;
+    expect(home).toMatchObject({ nameNb: "Nordfjord", regionNb: "Norge", lat: 62.5, lon: 7.1, biome: "nordic_fjord", unlocked: true, isHome: true });
+    expect(GLOBE_LANDING_SITES.filter((s) => s.isHome).length).toBe(1);
+    expect(GLOBE_LANDING_SITES.filter((s) => s.unlocked).map((s) => s.id)).toEqual(["nordfjord"]);
+    const by = Object.fromEntries(GLOBE_LANDING_SITES.map((s) => [s.id, s]));
+    expect(by.alps).toMatchObject({ lat: 46.5, lon: 8.0, biome: "alpine_peaks" });
+    expect(by.sahara).toMatchObject({ lat: 23.8, lon: 11.2, biome: "desert_oasis" });
+    expect(by.kyoto).toMatchObject({ lat: 35.0, lon: 135.7, biome: "temperate_bay" });
+    expect(by.patagonia).toMatchObject({ lat: -50.9, lon: -73.0, biome: "subpolar_steppe" });
   });
 });

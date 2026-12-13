@@ -76,7 +76,7 @@ export const ASTRO_HUD_CSS = `
 .astro-ui-svg { display: block; width: 100%; height: 100%; overflow: visible; }
 
 /* Kun faktiske kontroller/paneler tar imot pekerhendelser. */
-.astro-ui-top, .astro-ui-bottom, .astro-ui-top-right, .astro-ui-top-right-row { pointer-events: none; }
+.astro-ui-top, .astro-ui-bottom, .astro-ui-top-right, .astro-ui-top-right-row, .astro-ui-tools { pointer-events: none; }
 .astro-ui-ctl, .astro-ui-panel, .astro-ui-scroll {
   pointer-events: auto;
   touch-action: manipulation;
@@ -98,6 +98,8 @@ export const ASTRO_HUD_CSS = `
 }
 @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
   .astro-ui-panel, .astro-ui-pill, .astro-ui-stats, .astro-ui-chronicle-list { background-color: var(--aui-glass-solid); }
+  .astro-ui .astro-ui-season-btn, .astro-ui .astro-ui-view-btn { background-color: var(--aui-glass-solid); }
+  .astro-ui-globe { background-color: var(--aui-glass-solid-strong); }
   .astro-ui-menu { background-color: var(--aui-glass-solid-strong); }
 }
 
@@ -130,13 +132,15 @@ export const ASTRO_HUD_CSS = `
 /* ---------- Topplinje ---------- */
 .astro-ui-top {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  grid-template-areas: "date res right";
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-areas: "date res tools right";
   align-items: start;
   gap: 8px;
 }
 .astro-ui-date {
   grid-area: date;
+  justify-self: start;
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -644,21 +648,165 @@ export const ASTRO_HUD_CSS = `
 @keyframes aui-drawer-up { from { opacity: 0; transform: translateY(8px) scale(0.98); } to { opacity: 1; transform: none; } }
 @keyframes aui-spin { to { transform: rotate(360deg); } }
 
-/* ---------- To rader øverst: telefoner, iPhone Duo utbrettet og nettbrett (< 1040 px) ---------- */
-@media (max-width: 1039px) {
+
+/* ---------- Årstid-pille + Klode/Overflate-knapp (topplinje) ---------- */
+.astro-ui [data-season="spring"] { --season: #7cd493; }
+.astro-ui [data-season="summer"] { --season: #f0be67; }
+.astro-ui [data-season="autumn"] { --season: #e68a52; }
+.astro-ui [data-season="winter"] { --season: #8fd0f8; }
+.astro-ui-tools { grid-area: tools; display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; pointer-events: none; }
+.astro-ui .astro-ui-season-btn, .astro-ui .astro-ui-view-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 14px 0 11px;
+  border-radius: 999px;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  text-shadow: var(--aui-text-shadow);
+  background-color: var(--aui-glass);
+  background-image: linear-gradient(180deg, rgba(255, 246, 228, 0.06), rgba(255, 246, 228, 0) 42%);
+  border: 1px solid var(--aui-edge);
+  -webkit-backdrop-filter: var(--aui-blur);
+  backdrop-filter: var(--aui-blur);
+  box-shadow: var(--aui-spec), var(--aui-shadow);
+}
+.astro-ui .astro-ui-season-btn, .astro-ui .astro-ui-season-opt { --season: #f0be67; }
+.astro-ui .astro-ui-season-btn {
+  color: var(--season);
+  background-color: rgba(16, 20, 28, 0.78);
+  background-color: color-mix(in srgb, var(--season) 13%, rgba(16, 20, 28, 0.78));
+  border-color: rgba(243, 206, 136, 0.4);
+  border-color: color-mix(in srgb, var(--season) 46%, transparent);
+  transition: color 500ms var(--aui-ease), background-color 500ms var(--aui-ease), border-color 500ms var(--aui-ease), box-shadow var(--aui-dur) var(--aui-ease), transform 320ms var(--aui-spring);
+}
+.astro-ui-season-btn .astro-ui-icon, .astro-ui-view-btn .astro-ui-icon { width: 19px; height: 19px; transition: transform 480ms var(--aui-spring), color 500ms var(--aui-ease); }
+.astro-ui .astro-ui-view-btn { color: var(--aui-fg); }
+.astro-ui-view-btn .astro-ui-icon { color: var(--aui-gold); }
+.astro-ui .astro-ui-view-btn[data-view="globe"] {
+  color: var(--aui-gold-hi);
+  background-color: rgba(60, 46, 22, 0.8);
+  background-color: color-mix(in srgb, var(--aui-gold) 16%, rgba(16, 20, 28, 0.78));
+  border-color: rgba(243, 206, 136, 0.6);
+  box-shadow: var(--aui-glow);
+}
+.astro-ui-season-btn:active .astro-ui-icon { transform: rotate(40deg) scale(1.1); }
+.astro-ui-season-btn, .astro-ui-view-btn, .astro-ui-season-opt, .astro-ui-land-btn { font-variant-numeric: tabular-nums; }
+
+/* ---------- Klode-modus: bunnbar med regionkort + årstidsvelger ---------- */
+.astro-ui-globe {
+  align-self: center;
+  width: min(100%, 560px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 22px;
+  background-color: var(--aui-glass-strong);
+  animation: aui-drawer-up 420ms var(--aui-ease) both;
+}
+.astro-ui-site { display: flex; flex-direction: column; min-width: 0; }
+.astro-ui-site-info { display: flex; flex-direction: column; gap: 6px; padding: 2px 4px 0; min-width: 0; }
+.astro-ui-site-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 7px; }
+.astro-ui-site-name { font-size: 19px; font-weight: 700; line-height: 1.2; color: var(--aui-fg); text-shadow: var(--aui-text-shadow); }
+.astro-ui-site-sep { color: var(--aui-mute); font-weight: 700; }
+.astro-ui-site-region { font-size: 12px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--aui-gold-hi); }
+.astro-ui-site-desc { margin: 0; font-size: 13px; line-height: 1.45; color: var(--aui-dim); }
+.astro-ui-site-empty { margin: 0; padding: 10px 4px; text-align: center; font-style: italic; color: var(--aui-dim); }
+.astro-ui .astro-ui-land-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 48px;
+  margin-top: 4px;
+  padding: 0 16px;
+  border-radius: 14px;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 750;
+  letter-spacing: 0.01em;
+  color: var(--aui-gold-ink);
+  background: linear-gradient(180deg, var(--aui-gold-hi), var(--aui-gold));
+  border: 1px solid rgba(255, 236, 196, 0.55);
+  box-shadow: var(--aui-glow);
+}
+.astro-ui-land-btn .astro-ui-icon { width: 20px; height: 20px; }
+.astro-ui .astro-ui-land-btn:disabled, .astro-ui .astro-ui-land-btn.is-locked {
+  color: var(--aui-dim);
+  background: rgba(255, 245, 224, 0.06);
+  border: 1px dashed var(--aui-edge-strong);
+  box-shadow: none;
+  opacity: 1;
+  cursor: not-allowed;
+  font-weight: 650;
+}
+.astro-ui-season-seg { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.astro-ui .astro-ui-season-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 44px;
+  min-height: 54px;
+  padding: 6px 4px;
+  border-radius: 14px;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--aui-dim);
+  background: rgba(255, 245, 224, 0.05);
+  border: 1px solid var(--aui-edge);
+  box-shadow: var(--aui-spec);
+}
+.astro-ui-season-opt-icon { width: 22px; height: 22px; color: var(--season); transition: transform 380ms var(--aui-spring), filter var(--aui-dur) var(--aui-ease); }
+.astro-ui .astro-ui-season-opt.is-active {
+  color: var(--season);
+  font-weight: 750;
+  background: rgba(255, 245, 224, 0.08);
+  background: color-mix(in srgb, var(--season) 16%, transparent);
+  border-color: var(--season);
+  border-color: color-mix(in srgb, var(--season) 70%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--season) 35%, transparent), 0 0 18px -3px color-mix(in srgb, var(--season) 60%, transparent), inset 0 1px 0 rgba(255, 248, 232, 0.16);
+}
+.astro-ui-season-opt.is-active .astro-ui-season-opt-icon { transform: translateY(-1px) scale(1.1); filter: drop-shadow(0 0 7px color-mix(in srgb, var(--season) 60%, transparent)); }
+@media (min-width: 760px), (max-height: 480px) and (min-width: 560px) {
+  .astro-ui-globe { width: min(100%, 760px); display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 14px; padding: 14px; }
+  .astro-ui-season-seg { grid-template-columns: repeat(2, 86px); }
+}
+@media (max-height: 480px) {
+  .astro-ui-site-desc { font-size: 12.5px; line-height: 1.35; }
+  .astro-ui .astro-ui-land-btn { min-height: 44px; }
+  .astro-ui .astro-ui-season-opt { min-height: 46px; }
+}
+
+/* ---------- To rader øverst: telefoner, iPhone Duo utbrettet, nettbrett og smal desktop (< 1280 px) ----------
+   Rad 1: dato · årstid/klode · hastighet/meny. Rad 2: ressurser (egen sentrert rad, kolliderer aldri med kontrollene). */
+@media (max-width: 1279px) {
   .astro-ui-top {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas: "date right" "res res";
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-areas: "date tools right" "res res res";
     row-gap: 6px;
   }
+  .astro-ui[data-view-mode="globe"] .astro-ui-top { grid-template-areas: "date tools right"; }
   .astro-ui-res { min-height: 34px; gap: 5px; }
   .astro-ui-res-pill { padding: 0 10px 0 8px; gap: 5px; }
   .astro-ui-date { min-width: 0; padding-left: 12px; gap: 6px; }
   .astro-ui-date-text { overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
 }
-/* Kompakt første rad på smale telefoner. */
+/* Smale telefoner (< 600 px): dato + hastighet/meny øverst, årstid + klode på egen rad, deretter ressurser. */
 @media (max-width: 599px) {
   .astro-ui-date-text { font-size: 13px; }
+  .astro-ui-top { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "date right" "tools tools" "res res"; }
+  .astro-ui[data-view-mode="globe"] .astro-ui-top { grid-template-areas: "date right" "tools tools"; }
 }
 @media (max-width: 429px) {
   .astro-ui-speed button:not(.is-pause) .astro-ui-speed-icon { display: none; }
@@ -681,13 +829,16 @@ export const ASTRO_HUD_CSS = `
 /* ---------- Bredere skjermer: iPhone Duo utbrettet, nettbrett, desktop ---------- */
 @media (min-width: 600px) {
   .astro-ui { font-size: 13.5px; }
-  .astro-ui-res-label { display: inline; }
   .astro-ui-powers { align-self: center; max-width: 100%; gap: 6px; padding: 6px; }
   .astro-ui-power { flex: 0 0 auto; min-width: 84px; padding: 7px 8px 6px; }
   .astro-ui-power-label { white-space: nowrap; font-size: 11.5px; }
   .astro-ui-power-cost { font-size: 10.5px; }
 }
-/* Én felles topprad først på bred desktop (>= 1040 px); ressurssporet kan alltid krympe og rulle. */
+/* Ressursnavn vises når det er plass: to-rads oppsett (600–1279 px) og romslig desktop (>= 1480 px). */
+@media (min-width: 600px) and (max-width: 1279px), (min-width: 1480px) {
+  .astro-ui-res-label { display: inline; }
+}
+/* Én felles topprad først på bred desktop (>= 1280 px); ressurssporet kan alltid krympe og rulle. */
 .astro-ui-res { min-width: 0; }
 @media (min-width: 1100px) {
   .astro-ui { --aui-safe-r: max(16px, env(safe-area-inset-right, 0px)); --aui-safe-l: max(16px, env(safe-area-inset-left, 0px)); --aui-safe-t: max(14px, env(safe-area-inset-top, 0px)); --aui-safe-b: max(14px, env(safe-area-inset-bottom, 0px)); }
@@ -742,6 +893,9 @@ export const ASTRO_HUD_CSS = `
 }
 
 @media (hover: hover) and (pointer: fine) {
+  .astro-ui .astro-ui-season-btn:hover, .astro-ui .astro-ui-view-btn:hover { border-color: var(--aui-edge-strong); transform: translateY(-1px); }
+  .astro-ui .astro-ui-season-opt:not(.is-active):hover { background: rgba(255, 245, 224, 0.1); color: var(--aui-fg); }
+  .astro-ui .astro-ui-land-btn:not(:disabled):hover { filter: brightness(1.06); transform: translateY(-1px); }
   .astro-ui-power:hover, .astro-ui-seg button:hover, .astro-ui-menu-action:hover, .astro-ui-switch:hover,
   .astro-ui-menu-close:hover, .astro-ui-chronicle-bar:hover { background-color: rgba(255, 245, 224, 0.08); }
   .astro-ui-power:hover .astro-ui-power-icon { transform: translateY(-2px); }
@@ -763,13 +917,17 @@ export const ASTRO_HUD_CSS = `
     --aui-gold-hi: #ffe2a8;
   }
   .astro-ui-panel, .astro-ui-pill { background-image: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
-  .astro-ui-power.is-active, .astro-ui-seg button.is-active { border-width: 2px; }
+  .astro-ui-power.is-active, .astro-ui-seg button.is-active, .astro-ui .astro-ui-season-opt.is-active { border-width: 2px; }
+  .astro-ui .astro-ui-season-btn, .astro-ui .astro-ui-view-btn { background-image: none; -webkit-backdrop-filter: none; backdrop-filter: none; border-color: var(--aui-edge); }
+  .astro-ui .astro-ui-season-opt { border-color: var(--aui-edge); }
   .astro-ui button:focus-visible, .astro-ui input:focus-visible { outline-width: 3px; }
   .astro-ui-chronicle-list { -webkit-mask-image: none; mask-image: none; }
 }
 @media (forced-colors: active) {
-  .astro-ui-panel, .astro-ui-pill, .astro-ui-stats, .astro-ui-chronicle-list { border: 1px solid CanvasText; background: Canvas; }
-  .astro-ui-power.is-active, .astro-ui-speed button.is-active, .astro-ui-seg button.is-active, .astro-ui-menu-btn[aria-expanded="true"] {
+  .astro-ui-panel, .astro-ui-pill, .astro-ui-stats, .astro-ui-chronicle-list,
+  .astro-ui .astro-ui-season-btn, .astro-ui .astro-ui-view-btn, .astro-ui .astro-ui-season-opt, .astro-ui .astro-ui-land-btn { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
+  .astro-ui-power.is-active, .astro-ui-speed button.is-active, .astro-ui-seg button.is-active, .astro-ui-menu-btn[aria-expanded="true"],
+  .astro-ui .astro-ui-season-opt.is-active, .astro-ui .astro-ui-view-btn[data-view="globe"] {
     forced-color-adjust: none;
     background: Highlight;
     color: HighlightText;

@@ -1,22 +1,24 @@
 /**
  * Astro web bootstrap — fullscreen SurfaceView + living simulation (Milepæl 3):
  * instanced humans, god powers with VFX, Nordic mobile-first HUD and procedural audio.
+ * Milepæl 4: 3D Earth globe (GlobeView) with four seasons and an Orbit ↔ Surface transition;
+ * both views share one WebGLRenderer/canvas and only the active view renders each frame.
  */
 import * as THREE from "three";
 import { FixedTimestepLoop } from "@astro/engine-core";
 import { generateWorld } from "@astro/engine-world";
 import {
-  DESKTOP_RENDER_BUDGET, MOBILE_RENDER_BUDGET, SurfaceView,
-  type FrameContext, type ViewportSize,
+  DESKTOP_RENDER_BUDGET, GlobeView, MOBILE_RENDER_BUDGET, SurfaceView,
+  type FrameContext, type GlobePin, type GlobeSeasonState, type ViewportSize,
 } from "@astro/engine-render";
 import { createAnimalRenderer, createHumanRenderer } from "@astro/engine-assets";
 import {
-  GOD_POWER_COSTS, createAstroSimulation,
-  type AstroSimulation, type ChronicleEntry, type GodPowerId, type SimEra,
+  GLOBE_LANDING_SITES, GOD_POWER_COSTS, computeSeasonState, createAstroSimulation,
+  type AstroSimulation, type ChronicleEntry, type GlobeLandingSite, type GodPowerId, type SeasonId, type SeasonState, type SimEra,
 } from "@astro/game-astro";
 import {
   createAstroAudio, mountAstroHud,
-  type AstroHudUpdate, type ChronicleKind, type ChronicleUiEntry, type GodPowerUiId, type HudEraId, type HudSpeed,
+  type AstroHudUpdate, type HudSiteInfo, type HudViewMode, type ChronicleKind, type ChronicleUiEntry, type GodPowerUiId, type HudEraId, type HudSpeed,
 } from "@astro/engine-ui";
 import { createSettlementBuildings } from "./buildings.js";
 
@@ -38,11 +40,39 @@ const CHRONICLE_KIND: Readonly<Record<ChronicleEntry["category"], ChronicleKind>
 const toUiChronicle = (entries: readonly ChronicleEntry[]): ChronicleUiEntry[] =>
   entries.map((e) => ({ id: e.id, year: e.year, day: e.day, text: e.text, kind: CHRONICLE_KIND[e.category] ?? "info" }));
 
+/** World starts in vibrant Nordic summer. */
+const INITIAL_SEASON: SeasonId = "summer";
+/** Globe camera distance when (re)entering globe mode (Earth radius = 1). */
+const GLOBE_VIEW_DISTANCE = 2.6;
+/**
+ * game-astro's yearProgress starts at the spring equinox (0 = early spring),
+ * the globe's at 1 January: shift by ~20 March (79/365).
+ */
+const SIM_TO_GLOBE_YEAR_OFFSET = 79 / 365;
+/** Push season to the views when the year moved at least this much (or the season changed). */
+const SEASON_PUSH_EPS = 0.002;
+
+/** Pull the camera back on narrow (portrait) screens so the whole Earth fits. */
+const globeDistanceFor = (vp: { width: number; height: number }): number =>
+  GLOBE_VIEW_DISTANCE * Math.max(1, 0.7 / Math.max(0.3, vp.width / Math.max(1, vp.height)));
+
+const toGlobePin = (s: GlobeLandingSite): GlobePin => ({ id: s.id, nameNb: s.nameNb, lat: s.lat, lon: s.lon, isHome: s.isHome, unlocked: s.unlocked });
+const toHudSite = (s: GlobeLandingSite): HudSiteInfo => ({ id: s.id, nameNb: s.nameNb, regionNb: s.regionNb, descriptionNb: s.descriptionNb, unlocked: s.unlocked });
+const siteById = (id: string): GlobeLandingSite | undefined => GLOBE_LANDING_SITES.find((s) => s.id === id);
+const HOME_SITE: GlobeLandingSite = GLOBE_LANDING_SITES.find((s) => s.isHome) ?? GLOBE_LANDING_SITES[0]!;
+
+const toGlobeSeason = (s: SeasonState): GlobeSeasonState => ({
+  yearProgress: (((s.yearProgress + SIM_TO_GLOBE_YEAR_OFFSET) % 1) + 1) % 1,
+  snowCoverage: s.snowCoverage, autumnWarmth: s.autumnWarmth, springTint: s.springTint,
+  season: s.season, cityGlow: 1,
+});
+
 function main(): void {
   const canvas = document.querySelector<HTMLCanvasElement>("#astro-canvas");
   const hudRoot = document.querySelector<HTMLElement>("#hud");
   const fallback = document.querySelector<HTMLElement>("#fallback");
   if (!canvas || !hudRoot) throw new Error("Astro: mangler #astro-canvas eller #hud");
+  const canvasEl: HTMLCanvasElement = canvas;
 
   const isMobile = matchMedia("(pointer: coarse)").matches || Math.min(innerWidth, innerHeight) < 600;
   const budget = isMobile ? MOBILE_RENDER_BUDGET : DESKTOP_RENDER_BUDGET;
@@ -62,25 +92,79 @@ function main(): void {
   let seed = randomSeed();
   let era: SimEra = "stone";
   let eraOverride: HudEraId | null = null;
+  let viewMode: HudViewMode = "globe";
   const view = new SurfaceView({
     world: generateWorld({ seed }), budget, timeOfDayHours: 10, era,
     buildings: createSettlementBuildings, humanRenderer: createHumanRenderer({ castShadow: !isMobile }),
     animalRenderer: createAnimalRenderer({ castShadow: !isMobile }),
   });
+  // Globe owns the canvas input at start: surface camera controls stay detached.
+  view.setInputEnabled(false);
   view.mount(renderer, viewport());
 
+  // Season source of truth: the simulation (fallback state when the world has no settlement site).
+  let fallbackSeason: SeasonState = computeSeasonState((["spring", "summer", "autumn", "winter"].indexOf(INITIAL_SEASON) * 10 + 4) / 40);
   const makeSim = (): AstroSimulation | null => {
     const layout = view.getSettlementLayout();
     if (!layout) return null;
-    return createAstroSimulation({ layout, seed, era, initialPopulation: 20, autoEra: true });
+    return createAstroSimulation({ layout, seed, era, initialPopulation: 20, autoEra: true, initialSeason: fallbackSeason.season });
   };
   let sim = makeSim();
+  const currentSeason = (): SeasonState => sim?.getSeason() ?? fallbackSeason;
+
+  // --- Globe (orbit view) -------------------------------------------------------
+  let selectedSite: HudSiteInfo | null = toHudSite(HOME_SITE);
+  const globe = new GlobeView({
+    pins: GLOBE_LANDING_SITES.map(toGlobePin),
+    initialLat: HOME_SITE.lat - 6, initialLon: HOME_SITE.lon + 2,
+    initialDistance: globeDistanceFor(viewport()),
+    pixelRatio: dprFor(),
+    onSelectPin(pin) {
+      const site = siteById(pin.id);
+      if (!site) return;
+      selectedSite = toHudSite(site);
+      globe.focusLatLon(site.lat, site.lon);
+      audio.playUiClick();
+      hud.update({ selectedSite });
+    },
+    onZoomToSurface(siteId) {
+      const site = siteById(siteId);
+      if (site?.unlocked) {
+        selectedSite = toHudSite(site);
+        setViewMode("surface");
+      } else {
+        // Locked region: show it in the card and back off instead of landing.
+        if (site) selectedSite = toHudSite(site);
+        globe.setDistance(1.8);
+        hud.update({ selectedSite });
+      }
+    },
+  });
+  globe.attachControls(canvas);
+
+  let lastPushed: { season: SeasonId; yearProgress: number } | null = null;
+  const pushSeason = (force = false): void => {
+    const s = currentSeason();
+    if (!force && lastPushed && lastPushed.season === s.season && Math.abs(s.yearProgress - lastPushed.yearProgress) < SEASON_PUSH_EPS) return;
+    lastPushed = { season: s.season, yearProgress: s.yearProgress };
+    globe.setSeasonState(toGlobeSeason(s));
+    view.setSeasonState(s);
+  };
+  const setSeason = (season: SeasonId): SeasonState => {
+    if (sim) sim.setSeason(season);
+    else fallbackSeason = computeSeasonState((["spring", "summer", "autumn", "winter"].indexOf(season) * 10 + 4) / 40);
+    pushSeason(true);
+    const s = currentSeason();
+    hud.update({ season: s.season, seasonLabel: s.labelNb });
+    return s;
+  };
 
   const resize = (): void => {
     const vp = viewport();
     renderer.setPixelRatio(vp.dpr);
     renderer.setSize(vp.width, vp.height, false);
     view.resize(vp);
+    globe.resize(vp.width, vp.height);
   };
   addEventListener("resize", resize);
   addEventListener("orientationchange", resize);
@@ -93,11 +177,14 @@ function main(): void {
   let closeUp = false;
   let fps = 60;
 
+  /** Draw calls / triangles of whichever view rendered last frame (renderer.info). */
+  const frameStats = { drawCalls: 0, triangles: 0 };
   const hudState = (): AstroHudUpdate => {
-    const s = view.getStats();
+    const season = currentSeason();
     const base: AstroHudUpdate = {
       era, eraOverride, speed, activePower, timeOfDayHours: view.getTimeOfDay(),
-      stats: { fps: Math.round(fps), drawCalls: s.drawCalls, triangles: s.triangles, maxDrawCalls: budget.maxDrawCalls },
+      stats: { fps: Math.round(fps), drawCalls: frameStats.drawCalls, triangles: frameStats.triangles, maxDrawCalls: budget.maxDrawCalls },
+      viewMode, season: season.season, seasonLabel: season.labelNb, selectedSite,
     };
     if (!sim) return base;
     const r = sim.resources;
@@ -137,6 +224,28 @@ function main(): void {
       }
       hud.update(hudState());
     },
+    onToggleViewMode(mode) {
+      setViewMode(mode);
+    },
+    onCycleSeason() {
+      if (sim) sim.cycleSeason();
+      else {
+        const order: SeasonId[] = ["spring", "summer", "autumn", "winter"];
+        setSeason(order[(order.indexOf(fallbackSeason.season) + 1) % 4]!);
+        return;
+      }
+      pushSeason(true);
+      hud.update(hudState());
+    },
+    onSelectSeason(season) {
+      setSeason(season);
+    },
+    onLandOnSite(siteId) {
+      const site = siteById(siteId);
+      if (!site?.unlocked) return;
+      selectedSite = toHudSite(site);
+      setViewMode("surface");
+    },
     onFocusVillage() {
       view.focusSettlement(closeUp);
       closeUp = !closeUp;
@@ -151,6 +260,7 @@ function main(): void {
         view.setEra(era);
         sim = makeSim();
         sim?.setTimeScale(speed);
+        pushSeason(true);
         view.clearGodPowerEffects();
         closeUp = false;
         hud.update({ ...hudState(), newWorldBusy: false });
@@ -159,8 +269,37 @@ function main(): void {
     },
   }, {
     audio,
-    initialState: { era, eraOverride, speed, activePower, timeOfDayHours: 10, powerCosts: { pointer: 0, ...GOD_POWER_COSTS }, showStats: true },
+    initialState: {
+      era, eraOverride, speed, activePower, timeOfDayHours: 10, powerCosts: { pointer: 0, ...GOD_POWER_COSTS }, showStats: true,
+      viewMode, season: currentSeason().season, seasonLabel: currentSeason().labelNb, selectedSite,
+    },
   });
+
+  // --- Orbit <-> Surface ----------------------------------------------------------
+  function setViewMode(mode: HudViewMode): void {
+    if (mode === viewMode) return;
+    viewMode = mode;
+    pointers.clear();
+    multiTouch = false;
+    view.setGodPowerReticle(0, 0, 1, false);
+    if (mode === "globe") {
+      view.setInputEnabled(false);
+      globe.attachControls(canvasEl);
+      const site = selectedSite ? siteById(selectedSite.id) : HOME_SITE;
+      if (site) globe.focusLatLon(site.lat - 6, site.lon + 2);
+      globe.setDistance(globeDistanceFor(viewport()));
+    } else {
+      globe.detachControls();
+      view.setInputEnabled(true);
+      view.focusSettlement(false);
+    }
+    canvasEl.style.touchAction = "none";
+    resize();
+    audio.playUiClick();
+    hud.update(hudState());
+  }
+
+  pushSeason(true);
   hud.update(hudState());
 
   // --- God powers: reticle on hover, apply on a short tap -----------------------
@@ -173,14 +312,14 @@ function main(): void {
   let multiTouch = false;
 
   const updateReticle = (clientX: number, clientY: number): void => {
-    if (activePower === "pointer") return;
+    if (activePower === "pointer" || viewMode !== "surface") return;
     const hit = view.pickTerrainPoint(clientX, clientY);
     if (hit) view.setGodPowerReticle(hit.x, hit.z, powerRadius(activePower), true, RETICLE_COLOR[activePower]);
     else view.setGodPowerReticle(0, 0, 1, false);
   };
 
   const castPower = (power: GodPowerId, clientX: number, clientY: number): void => {
-    if (!sim) return;
+    if (!sim || viewMode !== "surface") return;
     const hit = view.pickTerrainPoint(clientX, clientY);
     if (!hit) return;
     const res = sim.applyGodPower(power, hit.x, hit.z);
@@ -197,6 +336,7 @@ function main(): void {
   };
 
   canvas.addEventListener("pointerdown", (e) => {
+    if (viewMode !== "surface") return;
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, moved: 0 });
     if (pointers.size > 1) multiTouch = true;
   });
@@ -233,17 +373,28 @@ function main(): void {
     elapsed += dt;
     if (dt > 0) fps += (1 / dt - fps) * 0.08;
     loop.advance(dt, () => {});
+    // The simulation keeps ticking in both modes (seasons advance on the globe too).
     if (sim) {
       sim.step(dt);
       if (sim.era !== era) applyEra(sim.era, true);
-      view.updateHumans(sim.getHumans(), sim.era, dt);
-      view.updateAnimals(sim.getAnimals(), dt);
-      view.syncGodPowerEffects(sim.getActiveEffects(), sim.simTime);
+      if (viewMode === "surface") {
+        view.updateHumans(sim.getHumans(), sim.era, dt);
+        view.updateAnimals(sim.getAnimals(), dt);
+        view.syncGodPowerEffects(sim.getActiveEffects(), sim.simTime);
+      }
     }
+    pushSeason();
     frame.deltaSeconds = dt; frame.elapsedSeconds = elapsed; frame.alpha = loop.alpha; frame.tick = loop.tick;
     const ctx = frame as FrameContext;
-    view.update(ctx);
-    view.render(renderer, ctx);
+    if (viewMode === "globe") {
+      globe.update(dt);
+      globe.render(renderer);
+    } else {
+      view.update(ctx);
+      view.render(renderer, ctx);
+    }
+    frameStats.drawCalls = renderer.info.render.calls;
+    frameStats.triangles = renderer.info.render.triangles;
     hudTimer += dt;
     if (hudTimer >= HUD_INTERVAL) {
       hudTimer = 0;
@@ -260,8 +411,27 @@ function main(): void {
     get sim() { return sim; },
     get animals() { return view.getStats().animals; },
     get humans() { return view.getStats().humans; },
+    get viewMode() { return viewMode; },
     view,
+    globe,
   };
+  // Small debug hook for automated QA.
+  const getStats = () => ({
+    viewMode,
+    season: currentSeason().season,
+    seasonLabel: currentSeason().labelNb,
+    yearProgress: currentSeason().yearProgress,
+    snowCoverage: currentSeason().snowCoverage,
+    autumnWarmth: currentSeason().autumnWarmth,
+    drawCalls: frameStats.drawCalls,
+    triangles: frameStats.triangles,
+    fps: Math.round(fps),
+    selectedSite: selectedSite?.id ?? null,
+    weatherMode: view.seasonalWeather.mode,
+    weatherVisible: view.seasonalWeather.points.visible,
+    surface: { ...view.getStats() },
+  });
+  (globalThis as unknown as { __ASTRO_DEBUG__?: unknown }).__ASTRO_DEBUG__ = { setViewMode, setSeason, getStats };
 }
 
 main();

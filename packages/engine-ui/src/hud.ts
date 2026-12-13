@@ -11,11 +11,14 @@ import {
   canAfford, chronicleSignature, formatCompact, formatFaithCost, formatHudDate, formatInteger, formatSpeed,
   formatTimeOfDay, normalizeChronicle,
 } from "./format.js";
-import { ERA_ICON, POWER_ICON, RESOURCE_ICON, SPEED_ICON, astroIconSvg, type AstroIconName } from "./icons.js";
-import { createDefaultHudState, mergeHudState } from "./model.js";
+import { ERA_ICON, POWER_ICON, RESOURCE_ICON, SEASON_ICON, SPEED_ICON, VIEW_MODE_ICON, astroIconSvg, type AstroIconName } from "./icons.js";
+import {
+  HUD_SEASONS, HUD_SEASON_LABEL_NB, createDefaultHudState, isHudSeason, mergeHudState, nextSeason, seasonLabelNb,
+} from "./model.js";
 import { injectAstroHudStyles } from "./styles.js";
 import type {
-  AstroHudCallbacks, AstroHudResources, AstroHudState, AstroHudUpdate, ChronicleUiEntry, GodPowerUiId, HudEraId, HudSpeed,
+  AstroHudCallbacks, AstroHudResources, AstroHudState, AstroHudUpdate, ChronicleUiEntry, GodPowerUiId, HudEraId, HudSeason, HudSpeed,
+  HudViewMode,
 } from "./types.js";
 
 export interface AstroHudOptions {
@@ -152,6 +155,32 @@ export function mountAstroHud(container: HTMLElement, callbacks: AstroHudCallbac
     const value = h("span", "astro-ui-res-value", pill);
     resValueEls.set(m.key, { pill, value });
   }
+
+  // Årstid-pille + Klode/Overflate-knapp (alltid synlig, begge moduser).
+  const tools = h("div", "astro-ui-tools", top);
+  tools.setAttribute("role", "group");
+  tools.setAttribute("aria-label", "Årstid og visning");
+  const seasonBtn = btn("astro-ui-season-btn astro-ui-ctl", tools);
+  const seasonIcon = h("span", "astro-ui-icon astro-ui-season-icon", seasonBtn);
+  seasonIcon.setAttribute("aria-hidden", "true");
+  const seasonText = h("span", "astro-ui-season-text", seasonBtn);
+  seasonBtn.addEventListener("click", () => {
+    click();
+    state = mergeHudState(state, { season: nextSeason(state.season) });
+    render();
+    callbacks.onCycleSeason?.();
+  });
+  const viewBtn = btn("astro-ui-view-btn astro-ui-ctl", tools);
+  const viewIcon = h("span", "astro-ui-icon astro-ui-view-icon", viewBtn);
+  viewIcon.setAttribute("aria-hidden", "true");
+  const viewText = h("span", "astro-ui-view-text", viewBtn);
+  viewBtn.addEventListener("click", () => {
+    click();
+    const target: HudViewMode = state.viewMode === "globe" ? "surface" : "globe";
+    state = mergeHudState(state, { viewMode: target });
+    render();
+    callbacks.onToggleViewMode?.(target);
+  });
 
   const right = h("div", "astro-ui-top-right", top);
   const rightRow = h("div", "astro-ui-top-right-row", right);
@@ -393,6 +422,49 @@ export function mountAstroHud(container: HTMLElement, callbacks: AstroHudCallbac
   };
   powers.addEventListener("keydown", onPowersKey);
 
+  // ---------- Klode-bunnbar (kun i klode-modus) ----------
+  const globeBar = h("section", "astro-ui-globe astro-ui-panel", root);
+  globeBar.setAttribute("aria-label", "Jordkloden");
+  globeBar.hidden = true;
+  const site = h("div", "astro-ui-site", globeBar);
+  site.setAttribute("role", "group");
+  site.setAttribute("aria-label", "Valgt region");
+  const siteEmpty = h("p", "astro-ui-site-empty", site, "Velg en region på kloden");
+  const siteInfo = h("div", "astro-ui-site-info", site);
+  const siteHead = h("div", "astro-ui-site-head", siteInfo);
+  const siteName = h("span", "astro-ui-site-name", siteHead);
+  const siteSep = h("span", "astro-ui-site-sep", siteHead, " · ");
+  siteSep.setAttribute("aria-hidden", "true");
+  const siteRegion = h("span", "astro-ui-site-region", siteHead);
+  const siteDesc = h("p", "astro-ui-site-desc", siteInfo);
+  const landBtn = btn("astro-ui-land-btn astro-ui-ctl", siteInfo);
+  const landIcon = h("span", "astro-ui-icon astro-ui-land-icon", landBtn);
+  landIcon.setAttribute("aria-hidden", "true");
+  const landText = h("span", "astro-ui-land-text", landBtn);
+  landBtn.addEventListener("click", () => {
+    const s = state.selectedSite;
+    if (!s || !s.unlocked) return;
+    click();
+    callbacks.onLandOnSite?.(s.id);
+  });
+  const seasonSeg = h("div", "astro-ui-season-seg", globeBar);
+  seasonSeg.setAttribute("role", "group");
+  seasonSeg.setAttribute("aria-label", "Årstid");
+  const seasonSegBtns = new Map<HudSeason, HTMLButtonElement>();
+  for (const sn of HUD_SEASONS) {
+    const b = btn("astro-ui-season-opt astro-ui-ctl", seasonSeg);
+    b.setAttribute("data-season", sn);
+    icon(SEASON_ICON[sn], "astro-ui-season-opt-icon", b);
+    h("span", "astro-ui-season-opt-text", b, HUD_SEASON_LABEL_NB[sn]);
+    b.addEventListener("click", () => {
+      click();
+      state = mergeHudState(state, { season: sn });
+      render();
+      callbacks.onSelectSeason?.(sn);
+    });
+    seasonSegBtns.set(sn, b);
+  }
+
   // ---------- Global lyttere ----------
   const onDocPointerDown = (e: Event): void => {
     if (!menuOpen) return;
@@ -442,9 +514,83 @@ export function mountAstroHud(container: HTMLElement, callbacks: AstroHudCallbac
     chronList.replaceChildren(...items);
   }
 
+  let renderedSeason = "";
+  let renderedView = "";
+  let renderedLandIcon = "";
+
+  function renderGlobeAndSeason(): void {
+    const s = state;
+    const view: HudViewMode = s.viewMode === "globe" ? "globe" : "surface";
+    const season: HudSeason = isHudSeason(s.season) ? s.season : "summer";
+    const label = s.seasonLabel && s.seasonLabel.trim() ? s.seasonLabel : seasonLabelNb(season);
+    const isGlobe = view === "globe";
+
+    root.setAttribute("data-view-mode", view);
+    root.setAttribute("data-season", season);
+    // Overflatens ressurser, krønike og gudekraft-dokk skjules helt i klode-modus.
+    resRow.hidden = isGlobe;
+    bottom.hidden = isGlobe;
+    chronicle.hidden = isGlobe;
+    powers.hidden = isGlobe;
+    globeBar.hidden = !isGlobe;
+
+    // Årstid-pille
+    seasonBtn.setAttribute("data-season", season);
+    setText(seasonText, textCache, label);
+    const seasonAria = "Årstid: " + label + ". Trykk for å bytte årstid";
+    if (seasonBtn.getAttribute("aria-label") !== seasonAria) {
+      seasonBtn.setAttribute("aria-label", seasonAria);
+      seasonBtn.title = seasonAria;
+    }
+    if (renderedSeason !== season) {
+      renderedSeason = season;
+      seasonIcon.innerHTML = astroIconSvg(SEASON_ICON[season]);
+    }
+
+    // Klode ↔ Overflate
+    viewBtn.setAttribute("data-view", view);
+    const viewLabel = isGlobe ? "Overflate" : "Klode";
+    setText(viewText, textCache, viewLabel);
+    const viewAria = isGlobe ? "Overflate: tilbake til landskapet" : "Klode: vis hele jordkloden";
+    if (viewBtn.getAttribute("aria-label") !== viewAria) {
+      viewBtn.setAttribute("aria-label", viewAria);
+      viewBtn.title = viewAria;
+    }
+    if (renderedView !== view) {
+      renderedView = view;
+      viewIcon.innerHTML = astroIconSvg(VIEW_MODE_ICON[view]);
+    }
+
+    // Klode-bunnbar: årstidsvelger + regionkort
+    for (const [sn, b] of seasonSegBtns) setPressed(b, sn === season);
+    const sel = s.selectedSite ?? null;
+    siteEmpty.hidden = sel !== null;
+    siteInfo.hidden = sel === null;
+    if (sel) {
+      setText(siteName, textCache, sel.nameNb);
+      setText(siteRegion, textCache, sel.regionNb);
+      setText(siteDesc, textCache, sel.descriptionNb);
+      siteDesc.hidden = !sel.descriptionNb;
+      const unlocked = sel.unlocked === true;
+      site.setAttribute("data-unlocked", unlocked ? "true" : "false");
+      landBtn.disabled = !unlocked;
+      landBtn.setAttribute("aria-disabled", unlocked ? "false" : "true");
+      landBtn.classList.toggle("is-locked", !unlocked);
+      setText(landText, textCache, unlocked ? "Land i " + sel.nameNb : "Låst region · Kommer snart");
+      const li = unlocked ? "island" : "lock";
+      if (renderedLandIcon !== li) {
+        renderedLandIcon = li;
+        landIcon.innerHTML = astroIconSvg(li);
+      }
+    } else {
+      site.setAttribute("data-unlocked", "false");
+    }
+  }
+
   function render(): void {
     if (!mounted) return;
     const s = state;
+    renderGlobeAndSeason();
     setText(dateText, textCache, formatHudDate(s.year, s.day));
     setText(eraText, textCache, HUD_ERA_LABEL_NB[s.era] ?? "");
     if (renderedEra !== s.era) {

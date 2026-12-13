@@ -2,10 +2,14 @@
  * Instanced forest/vegetation: one InstancedMesh for all trunks + one for all
  * crowns (2 draw calls for every tree). Broadleaf vs conifer silhouettes come
  * from per-instance scale; colour variation from instanceColor.
+ * Seasons: crowns carry a per-instance 'aTreeKind' (1 = conifer, 0 = broadleaf)
+ * so FoliageMaterial turns broadleaf trees autumn-coloured / bare in winter while
+ * conifers stay dark green and hold snow. See {@link Vegetation.setSeasonUniforms}.
  */
 import * as THREE from "three";
 import { createPrng } from "@astro/engine-core";
 import { BiomeId, RESERVATION_FLAGS, type Terrain } from "@astro/engine-world";
+import { applySeasonToAll, clampSeasonUniforms, type SeasonUniforms } from "./materials/season.js";
 
 /** Anything exposing per-tile occupancy bits (e.g. SettlementLayout.grid / SpatialGrid). */
 export interface OccupancySource {
@@ -85,8 +89,13 @@ export class Vegetation {
   private readonly trunkGeo: THREE.BufferGeometry;
   private readonly crownGeo: THREE.BufferGeometry;
   private occupancy: OccupancySource | null;
+  /** Per-instance tree kind for the crowns (1 = conifer, 0 = broadleaf). */
+  readonly treeKind: THREE.InstancedBufferAttribute;
   /** Trees skipped because of occupancy in the last rebuild. */
   blockedCandidates = 0;
+  /** Conifers placed in the last rebuild. */
+  coniferCount = 0;
+  private season: SeasonUniforms = { snowCoverage: 0, autumnWarmth: 0, springTint: 0 };
 
   constructor(private readonly terrain: Terrain, private readonly seed: number, trunkMat: THREE.Material, crownMat: THREE.Material, maxTrees: number, occupancy: OccupancySource | null = null) {
     this.maxTrees = maxTrees;
@@ -95,6 +104,8 @@ export class Vegetation {
     this.trunkGeo = new THREE.CylinderGeometry(0.05, 0.09, 0.8, 5);
     this.trunkGeo.translate(0, 0.4, 0);
     this.crownGeo = crownGeometry();
+    this.treeKind = new THREE.InstancedBufferAttribute(new Float32Array(Math.max(1, maxTrees)), 1);
+    this.crownGeo.setAttribute("aTreeKind", this.treeKind);
     this.trunks = new THREE.InstancedMesh(this.trunkGeo, trunkMat, maxTrees);
     this.crowns = new THREE.InstancedMesh(this.crownGeo, crownMat, maxTrees);
     for (const m of [this.trunks, this.crowns]) {
@@ -109,6 +120,21 @@ export class Vegetation {
   }
 
   get count(): number { return this.crowns.count; }
+
+  /**
+   * Feed season values (clamped to [0, 1]) to the trunk and crown materials that
+   * support it (FoliageMaterial); plain Three.js materials are ignored. Live
+   * uniform update, no shader recompile.
+   */
+  setSeasonUniforms(params: Partial<SeasonUniforms>): void {
+    this.season = clampSeasonUniforms({ ...this.season, ...params });
+    applySeasonToAll([this.trunks.material, this.crowns.material], this.season);
+  }
+
+  /** Last season values applied via {@link setSeasonUniforms}. */
+  getSeasonUniforms(): SeasonUniforms {
+    return { ...this.season };
+  }
 
   /**
    * Re-scatter trees from biomes/heights (call after biome or height edits).
@@ -138,6 +164,8 @@ export class Vegetation {
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
     const col = new THREE.Color();
     let k = 0;
+    let conifers = 0;
+    const kind = this.treeKind.array as Float32Array;
     for (let f = 0; f < cand.length && k < this.maxTrees; f += stride) {
       const c = Math.floor(f);
       const i = cand[c]!;
@@ -153,11 +181,15 @@ export class Vegetation {
       const v = 0.85 + rng.nextFloat() * 0.3;
       if (conifer) col.setRGB(0.75 * v, 0.9 * v, 0.8 * v); else col.setRGB(v * (0.9 + rng.nextFloat() * 0.2), v, v * 0.85);
       this.crowns.setColorAt(k, col);
+      kind[k] = conifer ? 1 : 0;
+      if (conifer) conifers++;
       col.setRGB(v, v * 0.95, v * 0.9);
       this.trunks.setColorAt(k, col);
       k++;
     }
     this.trunks.count = this.crowns.count = k;
+    this.coniferCount = conifers;
+    this.treeKind.needsUpdate = true;
     this.trunks.instanceMatrix.needsUpdate = this.crowns.instanceMatrix.needsUpdate = true;
     if (this.trunks.instanceColor) this.trunks.instanceColor.needsUpdate = true;
     if (this.crowns.instanceColor) this.crowns.instanceColor.needsUpdate = true;

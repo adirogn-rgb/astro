@@ -12,3 +12,6 @@ coverage/
 # Logs & OS
 npm-debug.log*
 .DS_Store
+
+# Local QA screenshots
+qa-shots/

@@ -21,6 +21,11 @@ import {
   updateWaterTime,
   validatePalette,
   type ProceduralTextureSet,
+  SUMMER_SEASON_UNIFORMS,
+  SEASON_GLSL_COMMON,
+  applySeasonToAll,
+  clampSeasonUniforms,
+  isSeasonAware,
 } from "./index.js";
 import * as T from "./terrainMaterial.js";
 import * as Wm from "./waterMaterial.js";
@@ -231,5 +236,114 @@ describe("materials", () => {
     const plain = new THREE.MeshStandardMaterial().customProgramCacheKey();
     for (const k of keys) expect(k).not.toBe(plain);
     mats.forEach((m) => m.dispose());
+  });
+});
+
+describe("materials: seasons", () => {
+  const mats = () => [
+    createTerrainMaterial(DEFAULT_EARTH_PALETTE, { textures }),
+    createFoliageMaterial(DEFAULT_EARTH_PALETTE, { textures }),
+    createWaterMaterial(DEFAULT_EARTH_PALETTE, { textures }),
+  ] as const;
+
+  it("default season uniforms are 0,0,0 (summer look) and are passed to the program", () => {
+    for (const m of mats()) {
+      expect(m.getSeasonUniforms()).toEqual(SUMMER_SEASON_UNIFORMS);
+      const s = fakeShader();
+      m.onBeforeCompile(s);
+      expect(s.uniforms["uSeasonSnow"]).toBe(m.astroUniforms.uSeasonSnow);
+      expect(s.uniforms["uAutumnWarmth"]).toBe(m.astroUniforms.uAutumnWarmth);
+      expect(s.uniforms["uSpringTint"]).toBe(m.astroUniforms.uSpringTint);
+      expect(s.fragmentShader).toContain("uniform float uSeasonSnow;");
+      m.dispose();
+    }
+  });
+
+  it("setSeasonUniforms clamps and updates live (same uniform objects, no recompile key change)", () => {
+    for (const m of mats()) {
+      const key = m.customProgramCacheKey();
+      const s = fakeShader();
+      m.onBeforeCompile(s);
+      const version = m.version;
+      m.setSeasonUniforms({ snowCoverage: 2, autumnWarmth: -1, springTint: 0.4 });
+      expect(m.getSeasonUniforms()).toEqual({ snowCoverage: 1, autumnWarmth: 0, springTint: 0.4 });
+      expect(s.uniforms["uSeasonSnow"]!.value).toBe(1); // live: program sees the same object
+      m.setSeasonUniforms({ autumnWarmth: Number.NaN });
+      expect(m.astroUniforms.uAutumnWarmth.value).toBe(0);
+      expect(m.astroUniforms.uSeasonSnow.value).toBe(1); // untouched field kept
+      expect(m.customProgramCacheKey()).toBe(key);
+      expect(m.version).toBe(version);
+      m.dispose();
+    }
+  });
+
+  it("terrain shader: snow line creeps down, autumn hues vary by position, cliffs stay rock, no sin-hash", () => {
+    const m = createTerrainMaterial(DEFAULT_EARTH_PALETTE, { textures });
+    const s = fakeShader();
+    m.onBeforeCompile(s);
+    expect(s.fragmentShader).toContain("astroSeasonLine");
+    expect(s.fragmentShader).toContain("astroAutumnHue( astroVar )");
+    expect(s.fragmentShader).toContain("astroSnowTint");
+    for (const g of [T.TERRAIN_SEASON_PARS, T.TERRAIN_FRAGMENT_MAP, SEASON_GLSL_COMMON]) expect(countSin(g)).toBe(0);
+    m.dispose();
+  });
+
+  it("foliage shader: per-tree autumn hues for broadleaf, conifers via aTreeKind, snow on crowns", () => {
+    const leaf = createFoliageMaterial(DEFAULT_EARTH_PALETTE, { textures });
+    const trunk = createFoliageMaterial(DEFAULT_EARTH_PALETTE, { textures, part: "trunk" });
+    expect(leaf.defines?.["ASTRO_FOLIAGE_LEAF"]).toBe("");
+    expect(trunk.defines?.["ASTRO_FOLIAGE_LEAF"]).toBeUndefined();
+    expect(leaf.customProgramCacheKey()).not.toBe(trunk.customProgramCacheKey());
+    const s = fakeShader();
+    leaf.onBeforeCompile(s);
+    expect(s.vertexShader).toContain("attribute float aTreeKind;");
+    expect(s.fragmentShader).toContain("astroAutumnHue( astroVar )");
+    expect(s.fragmentShader).toContain("astroSnowAmt");
+    expect(countSin(F.FOLIAGE_FRAGMENT_SEASON)).toBe(0);
+    leaf.dispose();
+    trunk.dispose();
+  });
+
+  it("water shader: winter blue + calmer cold foam from uSeasonSnow", () => {
+    const m = createWaterMaterial(DEFAULT_EARTH_PALETTE, { textures });
+    const s = fakeShader();
+    m.onBeforeCompile(s);
+    expect(s.fragmentShader).toContain("astroWinter");
+    expect(s.fragmentShader).toContain("astroFoamCol");
+    m.setSeasonUniforms({ snowCoverage: 0.75 });
+    expect(m.astroUniforms.uSeasonSnow.value).toBe(0.75);
+    expect(countSin(Wm.WATER_FRAGMENT_MAP)).toBe(0);
+    m.dispose();
+  });
+
+  it("applySeasonToAll feeds season-aware materials and skips plain ones", () => {
+    const t = createTerrainMaterial(DEFAULT_EARTH_PALETTE, { textures });
+    const w = createWaterMaterial(DEFAULT_EARTH_PALETTE, { textures });
+    const plain = new THREE.MeshStandardMaterial();
+    applySeasonToAll([t, [w, plain], null], { snowCoverage: 0.6, autumnWarmth: 0.2, springTint: 0 });
+    expect(t.astroUniforms.uSeasonSnow.value).toBe(0.6);
+    expect(w.astroUniforms.uAutumnWarmth.value).toBe(0.2);
+    expect(isSeasonAware(plain)).toBe(false);
+    expect(clampSeasonUniforms({ snowCoverage: 5 })).toEqual({ snowCoverage: 1, autumnWarmth: 0, springTint: 0 });
+    t.dispose();
+    w.dispose();
+  });
+
+  it("never overrides material.type on MeshStandardMaterial subclasses (r187 regression)", () => {
+    const all = [
+      createTerrainMaterial(DEFAULT_EARTH_PALETTE, { textures }),
+      createTerrainMaterial(DEFAULT_EARTH_PALETTE, { textures, biomeSource: "procedural" }),
+      createWaterMaterial(DEFAULT_EARTH_PALETTE, { textures }),
+      createFoliageMaterial(DEFAULT_EARTH_PALETTE, { textures }),
+      createFoliageMaterial(DEFAULT_EARTH_PALETTE, { textures, part: "trunk" }),
+    ];
+    for (const m of all) {
+      m.setSeasonUniforms({ snowCoverage: 1, autumnWarmth: 1, springTint: 1 });
+      expect(m).toBeInstanceOf(THREE.MeshStandardMaterial);
+      expect(m.type).toBe("MeshStandardMaterial");
+      expect(Object.prototype.hasOwnProperty.call(m, "type") ? m.type : "MeshStandardMaterial").toBe("MeshStandardMaterial");
+      expect(m.clone().type).toBe("MeshStandardMaterial");
+      m.dispose();
+    }
   });
 });

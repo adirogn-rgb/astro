@@ -3,6 +3,7 @@ import {
   CHRONICLE_MAX, DEFAULT_POWER_COSTS, GOD_POWER_IDS, GOD_POWER_LABEL_NB, canAfford, createAstroAudio, createDefaultHudState,
   eraLabel, formatCompact, formatFaithCost, formatHudDate, formatInteger, formatSpeed, formatTimeOfDay, mergeHudState,
   mountAstroHud, normalizeChronicle, normalizeSpeed, type ChronicleUiEntry, type GodPowerUiId,
+  HUD_SEASONS, HUD_SEASON_LABEL_NB, SEASON_ICON, VIEW_MODE_ICON, nextSeason, seasonLabelNb, type HudSiteInfo,
 } from "./index.js";
 import { ASTRO_HUD_CSS, ASTRO_HUD_STYLE_ID } from "./styles.js";
 import { ASTRO_ICON_NAMES, ERA_ICON, POWER_ICON, RESOURCE_ICON, SPEED_ICON, astroIconSvg } from "./index.js";
@@ -387,20 +388,242 @@ describe("layout-fikser før publisering", () => {
     hud.unmount();
   });
 
-  it("CSS: ingen orddeling i kraftetiketter, korte etiketter < 480 px, to topprader < 1040 px, bunnfast dokk", () => {
+  it("CSS: ingen orddeling i kraftetiketter, korte etiketter < 480 px, to topprader < 1280 px, bunnfast dokk", () => {
     const labelRule = ASTRO_HUD_CSS.slice(ASTRO_HUD_CSS.indexOf(".astro-ui-power-label {"));
     expect(labelRule.slice(0, labelRule.indexOf("}"))).toContain("white-space: nowrap");
     expect(ASTRO_HUD_CSS).not.toContain("overflow-wrap: anywhere");
     expect(ASTRO_HUD_CSS).not.toContain("hyphens: auto");
     expect(ASTRO_HUD_CSS).toContain("@media (max-width: 479px)");
     expect(ASTRO_HUD_CSS).toMatch(/@media \(max-width: 479px\) \{\s*\.astro-ui-power-label-full \{ display: none; \}/);
-    expect(ASTRO_HUD_CSS).toContain("@media (max-width: 1039px)");
-    expect(ASTRO_HUD_CSS).not.toContain("@media (max-width: 599px) {\n  .astro-ui-top");
+    expect(ASTRO_HUD_CSS).toContain("@media (max-width: 1279px)");
+    expect(ASTRO_HUD_CSS).toContain('grid-template-areas: "date tools right" "res res res"');
+    expect(ASTRO_HUD_CSS).toContain('grid-template-areas: "date res tools right"');
     // Desktop: krønikelisten er et absolutt lag over linjen, dokken forankret nederst.
     const desktop = ASTRO_HUD_CSS.slice(ASTRO_HUD_CSS.indexOf("@media (min-width: 1100px)"));
     expect(desktop).toContain("position: absolute");
     expect(desktop).toContain("bottom: calc(100% + 1px)");
     expect(desktop).toContain(".astro-ui-powers { align-self: end; }");
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe("årstider og klode ↔ overflate", () => {
+  const html = (e: FakeEl | undefined): string => (e as unknown as { innerHTML?: string } | undefined)?.innerHTML ?? "";
+  const nordfjord: HudSiteInfo = { id: "nordfjord", nameNb: "Nordfjord", regionNb: "Norge", descriptionNb: "Dype fjorder, bratte fjell og små gårder ved vannkanten.", unlocked: true };
+  const alpene: HudSiteInfo = { id: "alpene", nameNb: "Alpene", regionNb: "Sentral-Europa", descriptionNb: "Høye topper og brede daler.", unlocked: false };
+  const SEASON_COLOURS = { spring: "#7cd493", summer: "#f0be67", autumn: "#e68a52", winter: "#8fd0f8" };
+
+  it("har trygge standardverdier og norske årstidsnavn", () => {
+    const d = createDefaultHudState();
+    expect(d.viewMode).toBe("surface");
+    expect(d.season).toBe("summer");
+    expect(d.seasonLabel).toBe("Sommer");
+    expect(d.selectedSite).toBeNull();
+    expect(HUD_SEASONS).toEqual(["spring", "summer", "autumn", "winter"]);
+    expect(HUD_SEASONS.map((s) => HUD_SEASON_LABEL_NB[s])).toEqual(["Vår", "Sommer", "Høst", "Vinter"]);
+    expect(seasonLabelNb("autumn")).toBe("Høst");
+    expect(seasonLabelNb(undefined)).toBe("Sommer");
+    expect(nextSeason("winter")).toBe("spring");
+    expect(nextSeason("spring")).toBe("summer");
+    // Utledet navn når kun `season` oppgis; eget navn vinner.
+    expect(mergeHudState(d, { season: "winter" }).seasonLabel).toBe("Vinter");
+    expect(mergeHudState(d, { season: "spring", seasonLabel: "Vårløsning" }).seasonLabel).toBe("Vårløsning");
+    expect(mergeHudState(d, { year: 9 }).seasonLabel).toBe("Sommer");
+  });
+
+  it("HUD uten nye felter fungerer som før (overflate, Sommer, ingen klodebar)", () => {
+    const { container } = setupDom();
+    const hud = mount(container, {}, { initialState: { year: 2 } });
+    const root = hud.element as unknown as FakeEl;
+    expect(root.getAttribute("data-view-mode")).toBe("surface");
+    expect(root.getAttribute("data-season")).toBe("summer");
+    expect(root.byClass("astro-ui-season-text")[0]?.textContent).toBe("Sommer");
+    expect(root.byClass("astro-ui-view-text")[0]?.textContent).toBe("Klode");
+    expect(root.byClass("astro-ui-globe")[0]?.hidden).toBe(true);
+    expect(root.byClass("astro-ui-res")[0]?.hidden).toBe(false);
+    expect(root.byClass("astro-ui-powers")[0]?.hidden).toBe(false);
+    expect(hud.getState().viewMode).toBe("surface");
+    hud.unmount();
+  });
+
+  it("har seks nye skarpe strekikoner i samme stil", () => {
+    const names = ["globe", "island", "seasonSpring", "seasonSummer", "seasonAutumn", "seasonWinter"] as const;
+    for (const n of names) {
+      expect(ASTRO_ICON_NAMES).toContain(n);
+      const svg = astroIconSvg(n);
+      expect(svg).toContain('data-icon="' + n + '"');
+      expect(svg).toContain('stroke="currentColor"');
+      expect(svg).toContain('stroke-width="1.7"');
+      expect(svg).toContain('aria-hidden="true"');
+      expect(svg).toContain("<path");
+      expect(svg).not.toContain("NaN");
+      expect(svg).not.toContain("undefined");
+    }
+    expect(ASTRO_ICON_NAMES).toContain("lock");
+    expect(SEASON_ICON).toEqual({ spring: "seasonSpring", summer: "seasonSummer", autumn: "seasonAutumn", winter: "seasonWinter" });
+    expect(VIEW_MODE_ICON).toEqual({ surface: "globe", globe: "island" });
+    // Snøfnugget har seks armer med grener.
+    expect(astroIconSvg("seasonWinter").split("<path").length - 1).toBe(12);
+  });
+
+  it("årstid-pillen viser ikon, navn og farge per årstid, og kaller onCycleSeason", () => {
+    const { container } = setupDom();
+    const calls: string[] = [];
+    const hud = mount(container, { onCycleSeason: () => calls.push("cycle") });
+    const root = hud.element as unknown as FakeEl;
+    const pill = root.byClass("astro-ui-season-btn")[0] as FakeEl;
+    expect(pill.getAttribute("aria-label")).toBe("Årstid: Sommer. Trykk for å bytte årstid");
+    expect(pill.getAttribute("data-season")).toBe("summer");
+    expect(html(root.byClass("astro-ui-season-icon")[0])).toContain('data-icon="seasonSummer"');
+    for (const [season, label] of [["spring", "Vår"], ["autumn", "Høst"], ["winter", "Vinter"]] as const) {
+      hud.update({ season });
+      expect(pill.getAttribute("data-season")).toBe(season);
+      expect(pill.textContent).toBe(label);
+      expect(pill.getAttribute("aria-label")).toBe("Årstid: " + label + ". Trykk for å bytte årstid");
+      expect(html(root.byClass("astro-ui-season-icon")[0])).toContain('data-icon="' + SEASON_ICON[season] + '"');
+      expect(ASTRO_HUD_CSS).toContain('[data-season="' + season + '"] { --season: ' + SEASON_COLOURS[season] + "; }");
+    }
+    hud.update({ season: "summer", seasonLabel: "Sommer" });
+    pill.click();
+    expect(calls).toEqual(["cycle"]);
+    // Trygt uten callback.
+    const hud2 = mount(container);
+    ((hud2.element as unknown as FakeEl).byClass("astro-ui-season-btn")[0] as FakeEl).click();
+    hud.unmount();
+    hud2.unmount();
+  });
+
+  it("Klode/Overflate-knappen bytter tekst, ikon og kaller onToggleViewMode", () => {
+    const { container } = setupDom();
+    const modes: string[] = [];
+    const hud = mount(container, { onToggleViewMode: (m: string) => modes.push(m) });
+    const root = hud.element as unknown as FakeEl;
+    const b = root.byClass("astro-ui-view-btn")[0] as FakeEl;
+    expect(b.textContent).toBe("Klode");
+    expect(html(root.byClass("astro-ui-view-icon")[0])).toContain('data-icon="globe"');
+    b.click();
+    expect(modes).toEqual(["globe"]);
+    expect(hud.getState().viewMode).toBe("globe");
+    expect(b.textContent).toBe("Overflate");
+    expect(b.getAttribute("data-view")).toBe("globe");
+    expect(html(root.byClass("astro-ui-view-icon")[0])).toContain('data-icon="island"');
+    b.click();
+    expect(modes).toEqual(["globe", "surface"]);
+    expect(b.textContent).toBe("Klode");
+    // Styrt utenfra via update().
+    hud.update({ viewMode: "globe" });
+    expect(b.textContent).toBe("Overflate");
+    hud.unmount();
+  });
+
+  it("klode-modus skjuler ressurser, krønike og gudekraft-dokk og viser klodebaren", () => {
+    const { container } = setupDom();
+    const hud = mount(container, {}, { initialState: { viewMode: "globe", selectedSite: nordfjord } });
+    const root = hud.element as unknown as FakeEl;
+    expect(root.getAttribute("data-view-mode")).toBe("globe");
+    expect(root.byClass("astro-ui-res")[0]?.hidden).toBe(true);
+    expect(root.byClass("astro-ui-powers")[0]?.hidden).toBe(true);
+    expect(root.byClass("astro-ui-chronicle")[0]?.hidden).toBe(true);
+    expect(root.byClass("astro-ui-bottom")[0]?.hidden).toBe(true);
+    expect(root.byClass("astro-ui-globe")[0]?.hidden).toBe(false);
+    // Topplinjen er fortsatt synlig.
+    expect(root.byClass("astro-ui-tools")[0]?.hidden).toBe(false);
+    expect(root.byClass("astro-ui-season-btn")).toHaveLength(1);
+    hud.update({ viewMode: "surface" });
+    expect(root.byClass("astro-ui-res")[0]?.hidden).toBe(false);
+    expect(root.byClass("astro-ui-powers")[0]?.hidden).toBe(false);
+    expect(root.byClass("astro-ui-bottom")[0]?.hidden).toBe(false);
+    expect(root.byClass("astro-ui-globe")[0]?.hidden).toBe(true);
+    hud.unmount();
+  });
+
+  it("regionkortet viser navn, region, beskrivelse og «Land i Nordfjord» kaller onLandOnSite", () => {
+    const { container } = setupDom();
+    const landed: string[] = [];
+    const hud = mount(container, { onLandOnSite: (id: string) => landed.push(id) }, { initialState: { viewMode: "globe", selectedSite: nordfjord } });
+    const root = hud.element as unknown as FakeEl;
+    expect(root.byClass("astro-ui-site-head")[0]?.textContent).toBe("Nordfjord · Norge");
+    expect(root.byClass("astro-ui-site-desc")[0]?.textContent).toBe(nordfjord.descriptionNb);
+    const land = root.byClass("astro-ui-land-btn")[0] as FakeEl;
+    expect(land.textContent).toBe("Land i Nordfjord");
+    expect(land.disabled).toBe(false);
+    expect(land.getAttribute("aria-disabled")).toBe("false");
+    expect(html(root.byClass("astro-ui-land-icon")[0])).toContain('data-icon="island"');
+    land.click();
+    expect(landed).toEqual(["nordfjord"]);
+    expect(root.byClass("astro-ui-site-empty")[0]?.hidden).toBe(true);
+    hud.unmount();
+  });
+
+  it("låst region viser låst-tilstand og kaller aldri onLandOnSite", () => {
+    const { container } = setupDom();
+    const landed: string[] = [];
+    const hud = mount(container, { onLandOnSite: (id: string) => landed.push(id) }, { initialState: { viewMode: "globe", selectedSite: alpene } });
+    const root = hud.element as unknown as FakeEl;
+    const land = root.byClass("astro-ui-land-btn")[0] as FakeEl;
+    expect(land.textContent).toBe("Låst region · Kommer snart");
+    expect(land.disabled).toBe(true);
+    expect(land.getAttribute("aria-disabled")).toBe("true");
+    expect(land.classList.contains("is-locked")).toBe(true);
+    expect(html(root.byClass("astro-ui-land-icon")[0])).toContain('data-icon="lock"');
+    expect(root.byClass("astro-ui-site-head")[0]?.textContent).toBe("Alpene · Sentral-Europa");
+    land.click();
+    expect(landed).toEqual([]);
+    hud.unmount();
+  });
+
+  it("uten valgt region vises en pen fallback, og regionen kan byttes", () => {
+    const { container } = setupDom();
+    const hud = mount(container, {}, { initialState: { viewMode: "globe" } });
+    const root = hud.element as unknown as FakeEl;
+    expect(root.byClass("astro-ui-site-empty")[0]?.textContent).toBe("Velg en region på kloden");
+    expect(root.byClass("astro-ui-site-empty")[0]?.hidden).toBe(false);
+    expect(root.byClass("astro-ui-site-info")[0]?.hidden).toBe(true);
+    hud.update({ selectedSite: nordfjord });
+    expect(root.byClass("astro-ui-site-empty")[0]?.hidden).toBe(true);
+    expect(root.byClass("astro-ui-site-info")[0]?.hidden).toBe(false);
+    hud.update({ selectedSite: null });
+    expect(root.byClass("astro-ui-site-empty")[0]?.hidden).toBe(false);
+    hud.unmount();
+  });
+
+  it("årstidsvelgeren har fire knapper (Vår, Sommer, Høst, Vinter) og kaller onSelectSeason", () => {
+    const { container } = setupDom();
+    const picked: string[] = [];
+    const hud = mount(container, { onSelectSeason: (s: string) => picked.push(s) }, { initialState: { viewMode: "globe" } });
+    const root = hud.element as unknown as FakeEl;
+    const opts = root.byClass("astro-ui-season-opt");
+    expect(opts.map((o) => o.textContent)).toEqual(["Vår", "Sommer", "Høst", "Vinter"]);
+    expect(opts.map((o) => o.getAttribute("aria-pressed"))).toEqual(["false", "true", "false", "false"]);
+    for (const season of ["spring", "summer", "autumn", "winter"] as const) {
+      (attr(root, "data-season", season) === undefined ? undefined : opts.find((o) => o.getAttribute("data-season") === season))?.click();
+      const pressed = opts.filter((o) => o.getAttribute("aria-pressed") === "true");
+      expect(pressed).toHaveLength(1);
+      expect(pressed[0]?.getAttribute("data-season")).toBe(season);
+    }
+    expect(picked).toEqual(["spring", "summer", "autumn", "winter"]);
+    expect(root.byClass("astro-ui-season-btn")[0]?.textContent).toBe("Vinter");
+    hud.unmount();
+  });
+
+  it("CSS: nowrap og ≥ 44 px på nye knapper, to rader < 1280 px, klodebar og tilgjengelighet", () => {
+    // Alle regelblokker med nøyaktig denne selektoren (basis + overstyringer), samlet.
+    const rule = (sel: string): string => {
+      let out = "";
+      for (let i = ASTRO_HUD_CSS.indexOf(sel + " {"); i >= 0; i = ASTRO_HUD_CSS.indexOf(sel + " {", i + 1)) out += ASTRO_HUD_CSS.slice(i, ASTRO_HUD_CSS.indexOf("}", i));
+      return out;
+    };
+    for (const sel of [".astro-ui .astro-ui-season-btn, .astro-ui .astro-ui-view-btn", ".astro-ui .astro-ui-season-opt", ".astro-ui .astro-ui-land-btn"]) {
+      expect(rule(sel)).toContain("white-space: nowrap");
+      expect(rule(sel)).toMatch(/min-height: (44|46|48|54)px/);
+    }
+    expect(rule(".astro-ui .astro-ui-season-btn, .astro-ui .astro-ui-view-btn")).toContain("min-height: 44px");
+    expect(ASTRO_HUD_CSS).toContain("grid-template-areas: \"date right\" \"tools tools\" \"res res\"");
+    expect(ASTRO_HUD_CSS).toContain(".astro-ui-season-seg { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));");
+    expect(ASTRO_HUD_CSS).toContain("env(safe-area-inset-bottom");
+    expect(ASTRO_HUD_CSS).toContain("aui-drawer-up");
+    expect(ASTRO_HUD_CSS).toContain("prefers-contrast: more");
+    expect(ASTRO_HUD_CSS).toContain("prefers-reduced-motion: reduce");
   });
 });
 

@@ -76,6 +76,16 @@ export type SurfaceTileDelta = { tx: number; tz: number; delta: number } | { til
 
 /** Largest per-tile change accepted in one applyTerrainDeltas call (world units). */
 export const MAX_TERRAIN_DELTA_PER_EDIT = 6;
+/** Season input for SurfaceView.setSeasonState (structurally matches game-astro SeasonState). */
+export interface SurfaceSeasonInput {
+  season: "spring" | "summer" | "autumn" | "winter";
+  seasonProgress: number;
+  yearProgress: number;
+  snowCoverage: number;
+  autumnWarmth: number;
+  springTint: number;
+}
+
 const VFX_KINDS: ReadonlySet<string> = new Set<GodPowerVfxKind>(["bless", "spawn_humans", "rain", "raise_land", "lower_land"]);
 
 export interface SurfaceViewOptions {
@@ -186,6 +196,11 @@ export class SurfaceView implements SceneView {
   private readonly buildingsFactory: SettlementBuildingsFactory | undefined;
   private layout: SettlementLayout | null = null;
   private settlementR: SettlementRenderer | null = null;
+  /** Seasonal snowflakes / falling leaves around the camera target (1 draw call, hidden in spring/summer). */
+  readonly seasonalWeather = new atmosphere.SeasonalWeatherSystem();
+  private seasonUniforms: materials.SeasonUniforms = { ...materials.SUMMER_SEASON_UNIFORMS };
+  private inputEnabled = true;
+  private readonly weatherCenter = new THREE.Vector3();
 
   constructor(options: SurfaceViewOptions) {
     this.world = options.world;
@@ -201,6 +216,7 @@ export class SurfaceView implements SceneView {
     if (this.humanR) this.scene.add(this.humanR.mesh);
     if (this.animalR) this.scene.add(this.animalR.group);
     this.scene.add(this.vfx.group);
+    this.seasonalWeather.attach(this.scene);
   }
 
   mount(renderer: THREE.WebGLRenderer, viewport: ViewportSize): void {
@@ -208,7 +224,7 @@ export class SurfaceView implements SceneView {
     this.createMaterials();
     this.createLighting(renderer);
     this.buildWorld();
-    this.rig.attach(this.inputElement ?? renderer.domElement);
+    if (this.inputEnabled) this.rig.attach(this.inputElement ?? renderer.domElement);
     this.resize(viewport);
   }
 
@@ -294,8 +310,9 @@ export class SurfaceView implements SceneView {
       const el = this.inputElement ?? this.renderer?.domElement;
       this.rig.detach();
       this.rig = fresh;
-      if (el) this.rig.attach(el);
+      if (el && this.inputEnabled) this.rig.attach(el);
     }
+    this.applySeasonToMaterials();
     this.stats.activeChunks = this.terrainR.chunkCount;
     this.updateSettlementStats();
   }
@@ -543,6 +560,49 @@ export class SurfaceView implements SceneView {
     return changed;
   }
 
+  /**
+   * Apply a season (game-astro SeasonState): seasonal sun path/sky in the atmosphere,
+   * snow / autumn colours / spring tint on terrain, water and vegetation, and
+   * snowflakes or falling leaves. Material values come from the simulation state,
+   * so the surface matches the globe and the gameplay season exactly.
+   */
+  setSeasonState(state: SurfaceSeasonInput): void {
+    this.atmo?.setSeason(state.season, state.seasonProgress, state.yearProgress);
+    this.seasonUniforms = materials.clampSeasonUniforms({
+      snowCoverage: state.snowCoverage, autumnWarmth: state.autumnWarmth, springTint: state.springTint,
+    });
+    this.applySeasonToMaterials();
+    if (this.atmo) this.seasonalWeather.setWeatherState(this.atmo.getState());
+  }
+
+  /** Season values currently applied to materials and seasonal weather. */
+  getSeasonUniforms(): materials.SeasonUniforms { return { ...this.seasonUniforms }; }
+
+  private applySeasonToMaterials(): void {
+    const su = this.seasonUniforms;
+    if (this.materialsActive) materials.applySeasonToAll([this.terrainMat, this.waterMat, this.trunkMat, this.crownMat], su);
+    this.veg?.setSeasonUniforms(su);
+    this.seasonalWeather.setSeasonUniforms(su);
+  }
+
+  /**
+   * Enable/disable camera + pointer input (e.g. while the globe view owns the canvas),
+   * so the globe and surface controls never fight over the same pointer events.
+   */
+  setInputEnabled(enabled: boolean): void {
+    if (enabled === this.inputEnabled) return;
+    this.inputEnabled = enabled;
+    if (!this.rig) return;
+    if (enabled) {
+      const el = this.inputElement ?? this.renderer?.domElement;
+      if (el) this.rig.attach(el);
+    } else {
+      this.rig.detach();
+    }
+  }
+
+  get isInputEnabled(): boolean { return this.inputEnabled; }
+
   /** Time of day in hours [0, 24). */
   setTimeOfDay(hours: number): void {
     this.hours = ((hours % 24) + 24) % 24;
@@ -588,6 +648,11 @@ export class SurfaceView implements SceneView {
     }
     if (this.materialsActive && this.waterMat instanceof materials.WaterMaterial) materials.updateWaterTime(this.waterMat, frame.elapsedSeconds);
     this.vfx.update(dt, this.heightQuery);
+    if (this.seasonalWeather.points.visible) {
+      if (this.atmo) this.seasonalWeather.setWeatherState(this.atmo.getState());
+      this.weatherCenter.set(target.x, this.getTerrainHeightAt(target.x, target.z), target.z);
+      this.seasonalWeather.update(dt, this.weatherCenter);
+    }
     this.stats.vfxEffects = this.vfx.activeEffectCount;
     // Warm window glow through dusk and night (smooth, driven by sun height).
     this.settlementR?.setNightGlow(glow);
@@ -611,10 +676,12 @@ export class SurfaceView implements SceneView {
   resize(viewport: ViewportSize): void {
     this.camera.aspect = viewport.width / Math.max(1, viewport.height);
     this.camera.updateProjectionMatrix();
+    this.seasonalWeather.setViewport(viewport.height * viewport.dpr, this.camera.fov);
   }
 
   dispose(): void {
     this.rig?.detach();
+    this.seasonalWeather.dispose();
     this.disposeWorld();
     this.vfx.dispose();
     this.humanR?.dispose();

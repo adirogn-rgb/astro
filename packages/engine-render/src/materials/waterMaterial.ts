@@ -25,6 +25,13 @@ import type { AtmosphereState, LinearRgb, PaletteConfig } from "../types.js";
 import { DEFAULT_EARTH_PALETTE, mixLinear } from "./palette.js";
 import { getDefaultProceduralTextures, type ProceduralTextureSet } from "./proceduralTextures.js";
 import { injectChunk, linearVec3 } from "./shaderUtils.js";
+import {
+  applySeasonUniforms,
+  createSeasonUniformSet,
+  readSeasonUniforms,
+  type SeasonUniformSet,
+  type SeasonUniforms,
+} from "./season.js";
 
 export interface WaterMaterialOptions {
   readonly textures?: ProceduralTextureSet;
@@ -60,7 +67,7 @@ export interface WaterMaterialOptions {
   readonly detailFade?: readonly [number, number];
 }
 
-export interface WaterUniforms {
+export interface WaterUniforms extends SeasonUniformSet {
   readonly uNoiseTex: THREE.IUniform<THREE.DataTexture>;
   readonly uTime: THREE.IUniform<number>;
   readonly uShallowColor: THREE.IUniform<THREE.Vector3>;
@@ -138,6 +145,7 @@ uniform vec3 uSkyColor;
 uniform float uSkyReflection;
 uniform float uHighlightClamp;
 uniform vec2 uDetailFade;
+uniform float uSeasonSnow;
 varying vec3 vAstroWorldPos;
 varying vec3 vAstroWorldNormal;
 varying float vAstroDepth;
@@ -204,6 +212,12 @@ float astroFres = pow( 1.0 - clamp( dot( astroWn, astroView ), 0.0, 1.0 ), 5.0 )
 // --- Beer-Lambert absorption: turquoise shallows -> deep azure
 vec3 astroT = exp( -uAbsorption * astroDepth );
 vec3 astroBody = mix( uDeepColor, uShallowColor, astroT );
+// Winter: cooler, deeper Nordic blue (less turquoise), transparency/glints untouched.
+{
+  float astroWl = dot( astroBody, vec3( 0.2126, 0.7152, 0.0722 ) );
+  vec3 astroWinter = mix( vec3( astroWl ), astroBody, 0.55 ) * vec3( 0.72, 0.86, 1.12 ) * 0.9;
+  astroBody = mix( astroBody, astroWinter, uSeasonSnow * 0.7 );
+}
 float astroTavg = dot( astroT, vec3( 1.0 / 3.0 ) );
 float astroAlpha = mix( 1.0, uMinOpacity, clamp( astroTavg * uClarity, 0.0, 1.0 ) );
 astroAlpha = mix( astroAlpha, 1.0, astroFres * 0.75 );
@@ -220,7 +234,9 @@ float astroFoam = astroEdge * ( 0.75 + 0.25 * astroNzA )
   + astroWash * astroBand * smoothstep( 0.3, 0.55, astroNzA ) * ( 0.4 + 0.6 * astroDetail );
 astroFoam = clamp( astroFoam * uFoamAmount, 0.0, 1.0 );
 
-diffuseColor.rgb *= mix( astroBody, uFoamColor, astroFoam );
+vec3 astroFoamCol = mix( uFoamColor, uFoamColor * vec3( 0.86, 0.92, 1.0 ), uSeasonSnow );
+astroFoam *= mix( 1.0, 0.8, uSeasonSnow );
+diffuseColor.rgb *= mix( astroBody, astroFoamCol, astroFoam );
 diffuseColor.a *= max( astroAlpha, astroFoam );
 `;
 
@@ -306,6 +322,7 @@ export class WaterMaterial extends THREE.MeshStandardMaterial {
       uSkyReflection: { value: options.skyReflection ?? 0.35 },
       uHighlightClamp: { value: options.highlightClamp ?? 2.5 },
       uDetailFade: { value: new THREE.Vector2(df[0], df[1]) },
+      ...createSeasonUniformSet(),
     };
     this.updateWaveDirections();
     this.defines = { ...(this.defines ?? {}), ASTRO_WATER: "" };
@@ -335,6 +352,20 @@ export class WaterMaterial extends THREE.MeshStandardMaterial {
     this.astroUniforms.uWaveDir3.value.set(x3, z3);
   }
 
+  /**
+   * Live season update (no shader recompile): values are clamped to [0, 1].
+   * Only 'snowCoverage' changes the water look (cooler winter blue, calmer cold foam);
+   * the other values are stored so every material can be fed the same object.
+   */
+  setSeasonUniforms(params: Partial<SeasonUniforms>): void {
+    applySeasonUniforms(this.astroUniforms, params);
+  }
+
+  /** Current season values. */
+  getSeasonUniforms(): SeasonUniforms {
+    return readSeasonUniforms(this.astroUniforms);
+  }
+
   /** Change wind direction (XZ, any length) used for wave scrolling. */
   setWind(x: number, z: number): void {
     if (x * x + z * z < 1e-8) return;
@@ -351,7 +382,7 @@ export class WaterMaterial extends THREE.MeshStandardMaterial {
   }
 
   override customProgramCacheKey(): string {
-    return "astro-water-v2" + ((this.options.depthAttribute ?? true) ? "-a" : "-u");
+    return "astro-water-v3" + ((this.options.depthAttribute ?? true) ? "-a" : "-u");
   }
 
   override clone(): this {

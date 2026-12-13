@@ -138,12 +138,12 @@ export class AnimalSystem {
   }
 
   /** Bless: wake resting animals nearby and add 1–2 lambs (below MAX_SHEEP). Returns new animal ids. */
-  bless(worldX: number, worldZ: number, radius: number): number[] {
+  bless(worldX: number, worldZ: number, radius: number, extraLambs = 0): number[] {
     for (const a of this.animals) {
       if (a.species === "bird" || Math.hypot(a.x - worldX, a.z - worldZ) > radius) continue;
       if (a.state === "resting") { a.state = "grazing"; a.timer = this.rng.nextRange(2, 5); }
     }
-    return this.spawnSheepNear(worldX, worldZ, 1 + (this.rng.chance(0.5) ? 1 : 0), true);
+    return this.spawnSheepNear(worldX, worldZ, 1 + (this.rng.chance(0.5) ? 1 : 0) + extraLambs, true);
   }
 
   spawnSheepNear(worldX: number, worldZ: number, want: number, lamb: boolean): number[] {

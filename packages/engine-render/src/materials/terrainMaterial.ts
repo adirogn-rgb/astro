@@ -30,6 +30,14 @@ import {
 } from "./palette.js";
 import { getDefaultProceduralTextures, type ProceduralTextureSet } from "./proceduralTextures.js";
 import { injectChunk, linearVec3 } from "./shaderUtils.js";
+import {
+  SEASON_GLSL_COMMON,
+  applySeasonUniforms,
+  createSeasonUniformSet,
+  readSeasonUniforms,
+  type SeasonUniformSet,
+  type SeasonUniforms,
+} from "./season.js";
 
 export type TerrainBiomeSource = "biomeId" | "attributes" | "procedural";
 
@@ -67,7 +75,7 @@ export interface TerrainMaterialOptions {
 }
 
 /** Uniforms owned by the terrain material (shared by reference with the compiled program). */
-export interface TerrainUniforms {
+export interface TerrainUniforms extends SeasonUniformSet {
   readonly uAlbedoArray: THREE.IUniform<THREE.DataArrayTexture>;
   readonly uNormalArray: THREE.IUniform<THREE.DataArrayTexture>;
   readonly uRoughArray: THREE.IUniform<THREE.DataArrayTexture>;
@@ -205,6 +213,13 @@ float astroLayerRoughness( float base, float tex ) {
 }
 `;
 
+/** Season uniforms + helpers (uSeasonSnow / uAutumnWarmth / uSpringTint; 0,0,0 = summer). */
+export const TERRAIN_SEASON_PARS = /* glsl */ `
+uniform float uSeasonSnow;
+uniform float uAutumnWarmth;
+uniform float uSpringTint;
+` + SEASON_GLSL_COMMON;
+
 export const TERRAIN_FRAGMENT_MAP = /* glsl */ `
 vec3 astroP = vAstroWorldPos;
 vec3 astroN = normalize( vAstroWorldNormal );
@@ -231,8 +246,12 @@ astroLw = mix( astroLw, vec4( 0.0, 0.0, 1.0, 0.0 ), astroShore );
 astroRockW *= 1.0 - astroShore;
 astroLw *= 1.0 - astroSteep;
 astroRockW = astroRockW * ( 1.0 - astroSteep ) + astroSteep;
-float astroSnowH = smoothstep( uSnowLine - 3.0, uSnowLine + 3.0, astroP.y + ( astroNzFar.r - 0.5 ) * 8.0 );
-float astroFlat = 1.0 - smoothstep( 0.22, 0.5, astroSlope + ( astroNz.g - 0.5 ) * 0.1 );
+// Winter: the snow line creeps down from the peaks to the shore as uSeasonSnow -> 1.
+float astroSeasonS = uSeasonSnow * uSeasonSnow * ( 3.0 - 2.0 * uSeasonSnow );
+float astroSeasonLine = mix( uSnowLine, uWaterLevel - 2.0, astroSeasonS );
+float astroSnowH = smoothstep( astroSeasonLine - 3.0, astroSeasonLine + 3.0, astroP.y + ( astroNzFar.r - 0.5 ) * 8.0 );
+// Snow clings to slightly steeper slopes in deep winter; true cliffs stay dark rock.
+float astroFlat = 1.0 - smoothstep( 0.22 + 0.1 * uSeasonSnow, 0.5 + 0.08 * uSeasonSnow, astroSlope + ( astroNz.g - 0.5 ) * 0.1 );
 float astroSnow = clamp( max( astroSnowH, uSnowCover ) * astroFlat * ( 1.0 - astroShore ), 0.0, 1.0 );
 astroLw *= 1.0 - astroSnow;
 astroRockW *= 1.0 - astroSnow;
@@ -241,8 +260,28 @@ float astroWsum = max( dot( astroLw, vec4( 1.0 ) ) + astroRockW, 1e-4 );
 astroLw /= astroWsum;
 astroRockW /= astroWsum;
 
+// --- Seasons: spring freshness / autumn turn on green ground (all 0 = summer)
+vec3 astroSeasonGround = vAstroGround.rgb;
+{
+  vec3 astroG0 = vAstroGround.rgb;
+  float astroGreen = clamp( ( astroG0.g - max( astroG0.r, astroG0.b ) ) / max( astroG0.g, 1e-3 ) * 2.5, 0.0, 1.0 );
+  // Spring: fresh light yellow-green meadows.
+  vec3 astroSpring = astroG0 * vec3( 1.18, 1.22, 0.78 ) + vec3( 0.012, 0.02, 0.0 );
+  astroSeasonGround = mix( astroSeasonGround, astroSpring, uSpringTint * astroGreen );
+  // Autumn: varied gold / ochre / copper / rust / olive patches, luminance-matched.
+  float astroVar = astroNzFar.g * 0.7 + astroNz.b * 0.3;
+  vec3 astroAut = astroAutumnHue( astroVar );
+  astroAut *= astroLuma( astroG0 ) / max( astroLuma( astroAut ), 1e-3 ) * 1.05;
+  float astroTurn = uAutumnWarmth * astroGreen * smoothstep( 0.0, 0.6, uAutumnWarmth * 1.3 - astroNzFar.r * 0.3 + 0.15 );
+  // Meadows turn more muted than trees: keep a quarter of the green.
+  astroSeasonGround = mix( astroSeasonGround, mix( astroAut, astroG0, 0.25 ), astroTurn );
+}
+// Snow albedo: ACES-safe (~0.84-0.9 linear in winter) with cool blue-grey on slopes.
+vec3 astroSnowTint = uSnowColor * mix( 1.0, 0.94, uSeasonSnow );
+astroSnowTint *= mix( vec3( 1.0 ), vec3( 0.8, 0.87, 0.98 ), clamp( astroSlope * 3.0 + ( 0.5 - astroNz.r ) * 0.3, 0.0, 1.0 ) * 0.7 * uSeasonSnow );
+
 // --- Base colours (palette, linear)
-vec3 astroGroundCol = mix( vAstroGround.rgb, uWetSandColor, astroShore );
+vec3 astroGroundCol = mix( astroSeasonGround, uWetSandColor, astroShore );
 vec3 astroBedCol = mix( uSeabedColor, uDeepSeabedColor, smoothstep( 1.0, 10.0, astroDepth ) );
 astroGroundCol = mix( astroGroundCol, astroBedCol, astroSub );
 float astroGroundRough = mix( vAstroGround.a, 0.85, astroShore );
@@ -280,7 +319,7 @@ if ( astroLw.z > 0.003 ) {
 }
 if ( astroLw.w > 0.003 ) {
   astroS = astroSampleLayer( 4.0, astroUv, astroGx, astroGy );
-  astroAlb += astroLw.w * uSnowColor * astroS.albedo;
+  astroAlb += astroLw.w * astroSnowTint * astroS.albedo;
   astroPert += astroLw.w * 0.6 * vec3( astroS.slope.x, 0.0, astroS.slope.y );
   astroRough += astroLw.w * astroLayerRoughness( uSnowRoughness, astroS.rough );
 }
@@ -344,7 +383,7 @@ export const TERRAIN_FRAGMENT_NORMAL = /* glsl */ `
 export function patchTerrainShader(vertexShader: string, fragmentShader: string): { vertexShader: string; fragmentShader: string } {
   let vs = injectChunk(vertexShader, "common", TERRAIN_VERTEX_PARS, "after", "terrain vertex");
   vs = injectChunk(vs, "worldpos_vertex", TERRAIN_VERTEX_MAIN, "after", "terrain vertex");
-  let fs = injectChunk(fragmentShader, "common", TERRAIN_FRAGMENT_PARS, "after", "terrain fragment");
+  let fs = injectChunk(fragmentShader, "common", TERRAIN_FRAGMENT_PARS + TERRAIN_SEASON_PARS, "after", "terrain fragment");
   fs = injectChunk(fs, "map_fragment", TERRAIN_FRAGMENT_MAP, "replace", "terrain fragment");
   fs = injectChunk(fs, "roughnessmap_fragment", TERRAIN_FRAGMENT_ROUGHNESS, "replace", "terrain fragment");
   fs = injectChunk(fs, "normal_fragment_maps", TERRAIN_FRAGMENT_NORMAL, "replace", "terrain fragment");
@@ -411,6 +450,7 @@ export class TerrainMaterial extends THREE.MeshStandardMaterial {
       uGrassColor: { value: linearVec3(grass.albedo) },
       uGrassRoughness: { value: grass.roughness },
       uBiomeLut: { value: this.biomeLut },
+      ...createSeasonUniformSet(),
     };
     this.biomeSource = options.biomeSource ?? "biomeId";
     const defines: Record<string, string> = { ...(this.defines ?? {}), ASTRO_TERRAIN: "" };
@@ -422,6 +462,19 @@ export class TerrainMaterial extends THREE.MeshStandardMaterial {
   /** Per-material biome LUT (64×3 RGBA float: ground, steep, layer weights). */
   readonly biomeLut: THREE.DataTexture;
   readonly biomeSource: TerrainBiomeSource;
+
+  /**
+   * Live season update (no shader recompile): values are clamped to [0, 1].
+   * { snowCoverage: 0, autumnWarmth: 0, springTint: 0 } is the default summer look.
+   */
+  setSeasonUniforms(params: Partial<SeasonUniforms>): void {
+    applySeasonUniforms(this.astroUniforms, params);
+  }
+
+  /** Current season values. */
+  getSeasonUniforms(): SeasonUniforms {
+    return readSeasonUniforms(this.astroUniforms);
+  }
 
   override dispose(): void {
     this.biomeLut.dispose();
@@ -437,7 +490,7 @@ export class TerrainMaterial extends THREE.MeshStandardMaterial {
   }
 
   override customProgramCacheKey(): string {
-    return "astro-terrain-v1-" + this.biomeSource;
+    return "astro-terrain-v2-" + this.biomeSource;
   }
 
   override clone(): this {

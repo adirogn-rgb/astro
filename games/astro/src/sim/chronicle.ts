@@ -67,6 +67,28 @@ export const TEXT = {
     modern: "Landsbyen trer inn i Moderne tid! Lyset fra lyktene sprer seg langs nye, brede gater.",
     stone: "Landsbyen vender tilbake til Steinalderens enkle liv.",
   },
+  seasons: {
+    spring: [
+      "Våren har kommet — snøen smelter i fjordene.",
+      "Bekkene bruser av smeltevann, og de første grønne skuddene titter fram på enga.",
+      "Lerka synger over åkrene. Våren vekker landsbyen til live.",
+    ],
+    summer: [
+      "Sommeren varmer øya og åkrene står i full vekst.",
+      "Lyse netter og lange dager – folk arbeider og ler ute til langt på kveld.",
+      "Solen står høyt over fjorden, og eng og åker duver i varmen.",
+    ],
+    autumn: [
+      "Høsten farger liene i gull og kobber.",
+      "Kornet høstes, og røyken fra bålene blander seg med duften av modne epler.",
+      "Vinden bærer gule blader over torget – tid for å samle inn før vinteren.",
+    ],
+    winter: [
+      "Vinteren legger et hvitt teppe over øya.",
+      "Frosten biter i kinnene, men ilden i husene gløder lunt.",
+      "Snøen knirker under føttene, og landsbyen samles tett rundt varmen.",
+    ],
+  },
   wildlife: {
     sheep: [
       "En flokk med sauer beiter fredelig på enga ved landsbyen.",
@@ -82,7 +104,7 @@ export const TEXT = {
     ],
     lambs: (n: number): string[] => [
       n === 1 ? "Et nytt lam kommer til verden på enga – gudenes velsignelse er over flokken."
-        : "To nye lam kommer til verden på enga – gudenes velsignelse er over flokken.",
+        : (n === 2 ? "To" : "Tre") + " nye lam kommer til verden på enga – gudenes velsignelse er over flokken.",
       n === 1 ? "Et lite lam hopper rundt mellom sauene, velsignet av gudene."
         : "Små lam hopper rundt mellom sauene, velsignet av gudene.",
     ],

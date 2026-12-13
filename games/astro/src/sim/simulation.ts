@@ -20,10 +20,10 @@ import {
   type AstroSimOptions, type ChronicleCategory, type ChronicleEntry, type GodPowerEffect, type GodPowerId,
   type AnimalRenderData, type GodPowerResult, type HumanRenderData, type HumanRole, type SimEra, type SimResources, type SimSnapshot, type TimeScale,
 } from "./types.js";
+import { DAYS_PER_SEASON, SEASON_ORDER, computeSeasonState, getSeasonModifiers, seasonIndexForDay, type SeasonId, type SeasonState } from "./seasons.js";
 import { WalkMap } from "./walkMap.js";
 
 const POPULATION_MILESTONES = [25, 35, 50, 75, 100, 150, 200];
-const SEASON_DAYS = 60;
 /** Personal space radius in tiles (world units at tileSize 1). */
 const SEPARATION_RADIUS = 0.95;
 const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -60,7 +60,8 @@ export class AstroSimulation {
   private rainBoost = 0;
   private daysSinceBirth = 0;
   private milestoneIdx = 0;
-  private season = { food: 0, wood: 0, stone: 0 };
+  private yearTotals = { food: 0, wood: 0, stone: 0 };
+  private seasonIdx = 0;
 
   constructor(options: AstroSimOptions) {
     this.layout = options.layout;
@@ -73,6 +74,7 @@ export class AstroSimulation {
     this._timeScale = options.timeScale ?? 1;
     this._era = options.era ?? "stone";
     this.autoEra = options.autoEra ?? true;
+    if (options.initialSeason) { this.seasonIdx = SEASON_ORDER.indexOf(options.initialSeason); this._day = this.seasonIdx * DAYS_PER_SEASON + 4; }
     this.res = { ...DEFAULT_RESOURCES, ...(options.resources ?? {}) };
     this.centerTileX = options.layout.centerTile.x;
     this.centerTileZ = options.layout.centerTile.z;
@@ -137,6 +139,41 @@ export class AstroSimulation {
   }
 
   // ---------------------------------------------------------------------------
+  // Seasons (10 days each, 40-day year)
+  // ---------------------------------------------------------------------------
+
+  /** Year progress in [0, 1), including the fraction of the current day. */
+  private yearProgress(): number {
+    return ((this._day - 1) + (this._tick % TICKS_PER_DAY) / TICKS_PER_DAY) / DAYS_PER_YEAR;
+  }
+
+  getSeason(): SeasonState {
+    return computeSeasonState(this.yearProgress());
+  }
+
+  /**
+   * Jump to a season (day = season start + 4, so seasonProgress ~0.3–0.4 and the seasonal
+   * visuals are clearly visible). Year, total days and resources stay untouched; a season change is chronicled.
+   */
+  setSeason(season: SeasonId): SeasonState {
+    const idx = SEASON_ORDER.indexOf(season);
+    const changed = idx !== this.seasonIdx;
+    this.seasonIdx = idx;
+    this._day = idx * DAYS_PER_SEASON + 4;
+    if (changed) this.logSeason(season);
+    return this.getSeason();
+  }
+
+  /** Next season: spring → summer → autumn → winter → spring. */
+  cycleSeason(): SeasonState {
+    return this.setSeason(SEASON_ORDER[(SEASON_ORDER.indexOf(this.getSeason().season) + 1) % 4]!);
+  }
+
+  private logSeason(season: SeasonId): void {
+    this.log("settlement", pick(this.rng, TEXT.seasons[season]));
+  }
+
+  // ---------------------------------------------------------------------------
   // Era
   // ---------------------------------------------------------------------------
 
@@ -196,7 +233,7 @@ export class AstroSimulation {
           h.blessed = 1;
         }
         this.res.food += 15; this.res.wood += 8; this.res.stone += 5;
-        const lambs = this.animals.bless(worldX, worldZ, radius);
+        const lambs = this.animals.bless(worldX, worldZ, radius, getSeasonModifiers(this.getSeason().season).extraLambs);
         if (lambs.length) {
           result.spawnedAnimalIds = lambs;
           this.log("settlement", pick(this.rng, TEXT.wildlife.lambs(lambs.length)));
@@ -279,6 +316,7 @@ export class AstroSimulation {
       chronicle: this.chronicle.copy(),
       effects: this.effects.map((e) => ({ ...e })),
       rainBoostRemaining: this.rainBoost,
+      season: this.getSeason(),
     };
   }
 
@@ -442,8 +480,10 @@ export class AstroSimulation {
     if (this._day > DAYS_PER_YEAR) {
       this._day = 1;
       this._year++;
-      this.log("settlement", TEXT.newYear(this._year));
     }
+    const si = seasonIndexForDay(this._day);
+    if (si !== this.seasonIdx) { this.seasonIdx = si; this.logSeason(SEASON_ORDER[si]!); }
+    const mods = getSeasonModifiers(SEASON_ORDER[this.seasonIdx]!);
     // Production.
     const eraMult = ERA_PRODUCTION_MULT[this._era];
     const rainMult = this.rainBoost > 0 ? RAIN_FOOD_MULT : 1;
@@ -451,7 +491,7 @@ export class AstroSimulation {
     for (const h of this.humans) {
       const eff = (0.55 + 0.45 * (h.energy + h.mood) * 0.5) * eraMult;
       const p = ROLE_PRODUCTION[h.role];
-      food += p.food * eff * rainMult; wood += p.wood * eff; stone += p.stone * eff; faith += p.faith * eff;
+      food += p.food * eff * rainMult * mods.foodMult; wood += p.wood * eff * mods.woodMult; stone += p.stone * eff; faith += p.faith * eff;
     }
     // Consumption.
     const need = this.population * FOOD_PER_HUMAN_PER_DAY;
@@ -461,13 +501,13 @@ export class AstroSimulation {
     this.res.wood += wood;
     this.res.stone += stone;
     this.res.faith = Math.min(MAX_FAITH, this.res.faith + faith);
-    this.season.food += food - need; this.season.wood += wood; this.season.stone += stone;
+    this.yearTotals.food += food - need; this.yearTotals.wood += wood; this.yearTotals.stone += stone;
     if (this.rainBoost > 0) this.rainBoost--;
     // Per-human needs & mood.
     const plenty = clamp01(this.res.food / Math.max(1, need * 10));
     for (const h of this.humans) {
       h.food = clamp01(h.food - 0.2 + 0.3 * ratio);
-      const target = 0.25 + 0.35 * h.food + 0.2 * h.energy + 0.15 * plenty + 0.25 * h.blessed;
+      const target = 0.25 + 0.35 * h.food + 0.2 * h.energy + 0.15 * plenty + 0.25 * h.blessed + (h.activity === "resting" ? mods.restMoodBonus : 0);
       h.mood = clamp01(h.mood + (target - h.mood) * 0.1);
     }
     // Births.
@@ -481,7 +521,7 @@ export class AstroSimulation {
     }
     this.checkMilestones();
     this.wildlifeChronicle();
-    if (this.totalDays % SEASON_DAYS === 0) this.seasonReport();
+    if (this._day === 30) this.seasonReport(); // end of autumn: harvest report
     this.checkEraProgress();
   }
 
@@ -504,12 +544,12 @@ export class AstroSimulation {
   }
 
   private seasonReport(): void {
-    const s = this.season, pop = Math.max(1, this.population);
-    if (s.food > pop * 4) this.log("harvest", pick(this.rng, this.layout.docks.length && this.rng.chance(0.4) ? TEXT.fishing : TEXT.harvestGood));
-    else if (s.wood > pop * 6) this.log("harvest", pick(this.rng, TEXT.forestry));
-    else if (s.stone > pop * 4) this.log("harvest", pick(this.rng, TEXT.quarry));
+    const s = this.yearTotals, pop = Math.max(1, this.population);
+    if (s.food > pop * 3) this.log("harvest", pick(this.rng, this.layout.docks.length && this.rng.chance(0.4) ? TEXT.fishing : TEXT.harvestGood));
+    else if (s.wood > pop * 4) this.log("harvest", pick(this.rng, TEXT.forestry));
+    else if (s.stone > pop * 3) this.log("harvest", pick(this.rng, TEXT.quarry));
     else if (s.food < 0) this.log("harvest", pick(this.rng, TEXT.leanSeason));
-    this.season = { food: 0, wood: 0, stone: 0 };
+    this.yearTotals = { food: 0, wood: 0, stone: 0 };
   }
 }
 

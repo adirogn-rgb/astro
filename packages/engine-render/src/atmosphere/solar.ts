@@ -68,28 +68,116 @@ export function timeDistance(a: number, b: number): number {
   return d > 0.5 ? 1 - d : d;
 }
 
-function arcDirection(angle: number, latitude: number, skew: number): Vec3 {
+function arcDirection(angle: number, latitude: number, skew: number, declination = 0): Vec3 {
   const c = Math.cos(angle);
   const s = Math.sin(angle);
+  const cd = Math.cos(declination);
+  const sd = Math.sin(declination);
   // Rising in the east (+X), culminating towards the south (+Z), setting in the west.
-  const x = c;
-  const y = s * Math.cos(latitude);
-  const z = s * Math.sin(latitude);
+  // declination = 0 is the equinox arc; > 0 higher/longer summer days, < 0 low winter sun.
+  const x = c * cd;
+  const y = Math.sin(latitude) * sd + Math.cos(latitude) * cd * s;
+  const z = Math.sin(latitude) * cd * s - Math.cos(latitude) * sd;
   const ck = Math.cos(skew);
   const sk = Math.sin(skew);
   return normalize(x * ck + z * sk, y, -x * sk + z * ck);
 }
 
-/** Unit vector pointing from the ground towards the sun. */
-export function sunDirectionAt(timeOfDay: number): Vec3 {
+/** Unit vector pointing from the ground towards the sun (declination in radians, 0 = equinox). */
+export function sunDirectionAt(timeOfDay: number, declination = 0): Vec3 {
   const t = wrapTimeOfDay(timeOfDay);
-  return arcDirection(TAU * (t - 0.25), SITE_LATITUDE_RAD, SUN_AZIMUTH_SKEW_RAD);
+  return arcDirection(TAU * (t - 0.25), SITE_LATITUDE_RAD, SUN_AZIMUTH_SKEW_RAD, declination);
 }
 
-/** Unit vector towards the moon: roughly opposite the sun on a slightly lower arc. */
-export function moonDirectionAt(timeOfDay: number): Vec3 {
+/** Unit vector towards the moon: roughly opposite the sun on a slightly lower arc (high in winter). */
+export function moonDirectionAt(timeOfDay: number, sunDeclination = 0): Vec3 {
   const t = wrapTimeOfDay(timeOfDay);
-  return arcDirection(TAU * (t - 0.25) + Math.PI, SITE_LATITUDE_RAD + 0.12, SUN_AZIMUTH_SKEW_RAD + 0.35);
+  return arcDirection(TAU * (t - 0.25) + Math.PI, SITE_LATITUDE_RAD + 0.12, SUN_AZIMUTH_SKEW_RAD + 0.35, -sunDeclination * 0.6);
+}
+
+// ---------------------------------------------------------------------------
+// Seasons
+// ---------------------------------------------------------------------------
+
+export type SeasonName = "spring" | "summer" | "autumn" | "winter";
+export const SEASON_NAMES: readonly SeasonName[] = ["spring", "summer", "autumn", "winter"];
+
+/** Season inputs for materials (structurally identical to materials' SeasonUniforms). */
+export interface SeasonVisuals {
+  readonly snowCoverage: number;
+  readonly autumnWarmth: number;
+  readonly springTint: number;
+}
+
+export interface SeasonState {
+  readonly season: SeasonName;
+  readonly seasonProgress: number;
+  /**
+   * Continuous year position used for all curves:
+   * 0 = start of spring, 0.25 = start of summer, 0.5 = start of autumn, 0.75 = start of winter.
+   */
+  readonly yearProgress: number;
+  /** Solar declination, radians (stylised Nordic: +18° midsummer, −26° midwinter). */
+  readonly declination: number;
+  /** Smooth blend weights (sum = 1), peaking mid-season. */
+  readonly weights: { readonly spring: number; readonly summer: number; readonly autumn: number; readonly winter: number };
+  readonly visuals: SeasonVisuals;
+}
+
+export const SUMMER_DECLINATION_RAD = (18 * Math.PI) / 180;
+export const WINTER_DECLINATION_RAD = (26 * Math.PI) / 180;
+
+/** Stylised declination for a year position (0 at the equinoxes ≈ 0.0625 / 0.5625). */
+export function declinationForYear(yearProgress: number): number {
+  const s = Math.sin(TAU * (wrapTimeOfDay(yearProgress) - 0.0625));
+  return s >= 0 ? s * SUMMER_DECLINATION_RAD : s * WINTER_DECLINATION_RAD;
+}
+
+/** Smooth trapezoid window on the year circle: 0 → 1 over [a, b], 1 over [b, c], 1 → 0 over [c, d]. */
+function yearWindow(yp: number, a: number, b: number, c: number, d: number): number {
+  let best = 0;
+  for (const off of [-1, 0, 1]) {
+    const x = yp + off;
+    const v = smoothstep(a, b, x) * (1 - smoothstep(c, d, x));
+    if (v > best) best = v;
+  }
+  return best;
+}
+
+/** Material season values for a year position (snow from late autumn, spring tint early, autumn turn). */
+export function seasonVisualsForYear(yearProgress: number): SeasonVisuals {
+  const yp = wrapTimeOfDay(yearProgress);
+  return {
+    snowCoverage: yearWindow(yp, 0.7, 0.79, 0.94, 1.04),
+    autumnWarmth: yearWindow(yp, 0.47, 0.58, 0.68, 0.8),
+    springTint: yearWindow(yp, -0.02, 0.08, 0.17, 0.3),
+  };
+}
+
+/**
+ * Resolve a season description into a continuous state. The season name and
+ * seasonProgress are authoritative; a finite yearProgress that agrees with the
+ * named season (same quarter ± slack) is used for extra smoothness.
+ */
+export function computeSeasonState(season: SeasonName, seasonProgress: number, yearProgress?: number): SeasonState {
+  const idx = Math.max(0, SEASON_NAMES.indexOf(season));
+  const sp = Number.isFinite(seasonProgress) ? clamp01(seasonProgress) : 0.5;
+  const fromSeason = (idx + sp) / 4;
+  let yp = fromSeason;
+  if (yearProgress !== undefined && Number.isFinite(yearProgress) && timeDistance(yearProgress, fromSeason) <= 0.2) {
+    yp = wrapTimeOfDay(yearProgress);
+  }
+  yp = wrapTimeOfDay(yp);
+  const raw = SEASON_NAMES.map((_, i) => Math.max(0, Math.cos(TAU * timeDistance(yp, 0.125 + i * 0.25))));
+  const sum = raw.reduce((a, b) => a + b, 0) || 1;
+  return {
+    season: SEASON_NAMES[idx]!,
+    seasonProgress: sp,
+    yearProgress: yp,
+    declination: declinationForYear(yp),
+    weights: { spring: raw[0]! / sum, summer: raw[1]! / sum, autumn: raw[2]! / sum, winter: raw[3]! / sum },
+    visuals: seasonVisualsForYear(yp),
+  };
 }
 
 /**
@@ -234,17 +322,25 @@ export interface AtmosphereEvaluation {
   readonly starVisibility: number;
   readonly weather: WeatherKind;
   readonly preset: WeatherPreset;
+  /** Season used for this evaluation (null = default equinox look). */
+  readonly season: SeasonState | null;
 }
 
 /**
  * Evaluates every sky/sun/fog parameter for a time of day (and optional weather).
  * Pure function — safe to call from tests, workers or UI previews.
  */
-export function evaluateAtmosphere(timeOfDay: number, weather: WeatherKind = "clear"): AtmosphereEvaluation {
+export function evaluateAtmosphere(
+  timeOfDay: number,
+  weather: WeatherKind = "clear",
+  season: SeasonState | null = null,
+): AtmosphereEvaluation {
   const t = wrapTimeOfDay(timeOfDay);
   const preset = WEATHER_PRESETS[weather];
-  const sun = sunDirectionAt(t);
-  const moon = moonDirectionAt(t);
+  const decl = season?.declination ?? 0;
+  const sw = season?.weights ?? { spring: 0, summer: 0, autumn: 0, winter: 0 };
+  const sun = sunDirectionAt(t, decl);
+  const moon = moonDirectionAt(t, decl);
   const h = sun.y;
 
   // Sky brightness: stays bright through golden hour and fades gradually through
@@ -258,13 +354,20 @@ export function evaluateAtmosphere(timeOfDay: number, weather: WeatherKind = "cl
   const blueHour = smoothstep(-0.215, -0.13, h) * (1 - smoothstep(-0.07, -0.015, h));
   const night = 1 - smoothstep(-0.27, -0.13, h);
 
-  const sunKelvin = sunKelvinForHeight(h);
+  // Seasons: golden autumn sun, crisp cooler winter light, slightly brighter summer.
+  const sunKelvin = Math.max(
+    1800,
+    sunKelvinForHeight(h) +
+      (-420 * sw.autumn + 120 * sw.summer) * smoothstep(-0.05, 0.05, h) +
+      480 * sw.winter * smoothstep(0.0, 0.3, h),
+  );
   const sunColor = kelvinToLinearRgb(sunKelvin);
   // Direct sun lingers until the disc is fully below the horizon (~-1.7°).
   const sunVisible = smoothstep(-0.03, 0.004, h);
   // Air mass: low sun is weaker but still rich and warm; plateau for ACES headroom.
   const sunStrength = 0.66 + 0.34 * smoothstep(0.0, 0.5, h);
-  const sunIntensity = Math.min(MAX_SUN_INTENSITY, 2.75 * sunVisible * sunStrength * preset.sunDimming);
+  const seasonSun = 1 + 0.04 * sw.summer - 0.1 * sw.winter;
+  const sunIntensity = Math.min(MAX_SUN_INTENSITY, 2.75 * sunVisible * sunStrength * preset.sunDimming * seasonSun);
 
   const moonUp = smoothstep(-0.02, 0.12, moon.y);
   const moonIntensity = Math.min(MAX_MOON_INTENSITY, 0.26 * moonUp * night * (0.55 + 0.45 * preset.sunDimming));
@@ -281,7 +384,26 @@ export function evaluateAtmosphere(timeOfDay: number, weather: WeatherKind = "cl
   let ground = mixRgb(mixRgb(GROUND_NIGHT, GROUND_DAY, daylight), GROUND_TWILIGHT, warmthMix * 0.6);
   let fogColor = mixRgb(mixRgb(FOG_NIGHT, FOG_DAY, daylight), FOG_TWILIGHT, twilightPull * 0.8);
   fogColor = mixRgb(fogColor, FOG_AFTERGLOW, afterglow * 0.7);
-  const glowColor = scaleRgb(mixRgb(GLOW_TWILIGHT, GLOW_AFTERGLOW, afterglow), 1 - 0.5 * preset.overcast);
+  let glowColor = scaleRgb(mixRgb(GLOW_TWILIGHT, GLOW_AFTERGLOW, afterglow), 1 - 0.5 * preset.overcast);
+
+  if (season) {
+    // Summer: deep clear blue day sky.
+    zenith = mixRgb(zenith, [0.06, 0.22, 0.72], sw.summer * daylight * 0.35);
+    // Spring: fresh, slightly brighter horizon haze.
+    horizon = mixRgb(horizon, [0.56, 0.75, 0.95], sw.spring * daylight * (1 - twilight) * 0.25);
+    // Autumn: richer golden glow and gold-tinted twilight / haze.
+    glowColor = mixRgb(glowColor, [1.0, 0.56, 0.12], sw.autumn * 0.45);
+    horizon = mixRgb(horizon, [1.0, 0.62, 0.25], sw.autumn * twilightPull * 0.3);
+    fogColor = mixRgb(fogColor, [0.92, 0.7, 0.45], sw.autumn * (daylight * 0.12 + twilight * 0.2));
+    // Winter: paler cold day sky, pink-rose glow, deep cool blue-violet dusk.
+    zenith = mixRgb(zenith, [0.13, 0.27, 0.6], sw.winter * daylight * 0.4);
+    horizon = mixRgb(horizon, [0.6, 0.72, 0.88], sw.winter * daylight * (1 - twilight) * 0.35);
+    glowColor = mixRgb(glowColor, [1.0, 0.45, 0.42], sw.winter * 0.35);
+    zenith = mixRgb(zenith, [0.06, 0.06, 0.26], sw.winter * blueHour * 0.45);
+    horizon = mixRgb(horizon, [0.26, 0.17, 0.38], sw.winter * blueHour * (1 - afterglow) * 0.5);
+    fogColor = mixRgb(fogColor, [0.5, 0.58, 0.72], sw.winter * daylight * 0.25);
+    fogColor = mixRgb(fogColor, [0.16, 0.13, 0.26], sw.winter * blueHour * (1 - afterglow) * 0.4);
+  }
 
   if (preset.overcast > 0) {
     const greyLevel = 0.15 + 0.85 * daylight;
@@ -336,6 +458,7 @@ export function evaluateAtmosphere(timeOfDay: number, weather: WeatherKind = "cl
     starVisibility,
     weather,
     preset,
+    season,
   };
 }
 

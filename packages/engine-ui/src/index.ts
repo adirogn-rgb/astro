@@ -5,14 +5,17 @@ import type { SimClock } from "@astro/engine-core";
 
 export type {
   AstroHudCallbacks, AstroHudResources, AstroHudState, AstroHudStats, AstroHudUpdate,
-  ChronicleKind, ChronicleUiEntry, GodPowerUiId, HudEraId, HudSpeed,
+  ChronicleKind, ChronicleUiEntry, GodPowerUiId, HudCallbacks, HudEraId, HudSeason, HudSiteInfo, HudSnapshot, HudSpeed,
+  HudViewMode,
 } from "./types.js";
 export { mountAstroHud, type AstroHudHandle, type AstroHudOptions } from "./hud.js";
 export { createAstroAudio, type AstroAudio, type AstroAudioOptions } from "./audio.js";
 export { ASTRO_HUD_CSS, ASTRO_HUD_STYLE_ID, injectAstroHudStyles } from "./styles.js";
-export { createDefaultHudState, mergeHudState } from "./model.js";
 export {
-  ASTRO_ICON_NAMES, ASTRO_ICON_PATHS, ERA_ICON, POWER_ICON, RESOURCE_ICON, SPEED_ICON, astroIconSvg,
+  HUD_SEASONS, HUD_SEASON_LABEL_NB, createDefaultHudState, isHudSeason, mergeHudState, nextSeason, seasonLabelNb,
+} from "./model.js";
+export {
+  ASTRO_ICON_NAMES, ASTRO_ICON_PATHS, ERA_ICON, POWER_ICON, RESOURCE_ICON, SEASON_ICON, SPEED_ICON, VIEW_MODE_ICON, astroIconSvg,
   type AstroIconName, type AstroIconOptions,
 } from "./icons.js";
 export {

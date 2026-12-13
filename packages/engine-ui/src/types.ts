@@ -11,6 +11,25 @@ export type HudEraId = "stone" | "medieval" | "modern";
 /** Simulation speed choices shown in the speed pill (0 = pause). */
 export type HudSpeed = 0 | 1 | 2 | 4;
 
+/** Kamera-/visningsmodus: nærbilde av overflaten eller hele jordkloden sett fra verdensrommet. */
+export type HudViewMode = "surface" | "globe";
+
+/** Årstid (norsk bokmål: Vår, Sommer, Høst, Vinter). */
+export type HudSeason = "spring" | "summer" | "autumn" | "winter";
+
+/** Region/sted på kloden som spilleren kan velge og lande på. */
+export interface HudSiteInfo {
+  readonly id: string;
+  /** Stedsnavn, f.eks. «Nordfjord». */
+  readonly nameNb: string;
+  /** Land/region, f.eks. «Norge». */
+  readonly regionNb: string;
+  /** Kort beskrivelse på norsk bokmål. */
+  readonly descriptionNb: string;
+  /** false = låst («Kommer snart»). */
+  readonly unlocked: boolean;
+}
+
 /** Visual tone of a chronicle entry. */
 export type ChronicleKind = "info" | "era" | "good" | "bad";
 
@@ -63,7 +82,18 @@ export interface AstroHudState {
   readonly stats: AstroHudStats | null;
   /** Disables «Ny verden» and shows «Genererer …» while true. */
   readonly newWorldBusy: boolean;
+  /** Overflate (standard) eller klode. Utelatt = «surface». */
+  readonly viewMode?: HudViewMode;
+  /** Gjeldende årstid. Utelatt = «summer». */
+  readonly season?: HudSeason;
+  /** Norsk årstidsnavn; utelatt = utledet fra `season` (Vår/Sommer/Høst/Vinter). */
+  readonly seasonLabel?: string;
+  /** Valgt region i klode-modus; utelatt/null = ingen valgt. */
+  readonly selectedSite?: HudSiteInfo | null;
 }
+
+/** Alias: hele HUD-tilstanden («snapshot»). */
+export type HudSnapshot = AstroHudState;
 
 /** Patch accepted by `update`: any subset; `resources`/`powerCosts` merge per key. */
 export type AstroHudUpdate = Partial<Omit<AstroHudState, "resources" | "powerCosts">> & {
@@ -85,4 +115,15 @@ export interface AstroHudCallbacks {
   onStatsToggle?(show: boolean): void;
   onMenuToggle?(open: boolean): void;
   onChronicleToggle?(open: boolean): void;
+  /** Klode ↔ Overflate-knappen i topplinjen; `mode` er modusen det bes om. */
+  onToggleViewMode?(mode: HudViewMode): void;
+  /** Årstid-pillen: bytt til neste årstid. */
+  onCycleSeason?(): void;
+  /** Årstidsvelgeren i klode-modus. */
+  onSelectSeason?(season: HudSeason): void;
+  /** «Land i …»-knappen (kun for åpne regioner). */
+  onLandOnSite?(siteId: string): void;
 }
+
+/** Alias: alle HUD-callbacks. */
+export type HudCallbacks = AstroHudCallbacks;

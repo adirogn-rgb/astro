@@ -3,12 +3,17 @@
  * instanced humans, god powers with VFX, Nordic mobile-first HUD and procedural audio.
  * Milepæl 4: 3D Earth globe (GlobeView) with four seasons and an Orbit ↔ Surface transition;
  * both views share one WebGLRenderer/canvas and only the active view renders each frame.
+ * Milepæl 5: Universim-style continuous zoom — one zoomT ∈ [0, 1] flies seamlessly from the
+ * village close-up up through a sunlit cloud veil to the full Earth (and back), never hard-cutting.
  */
 import * as THREE from "three";
 import { FixedTimestepLoop } from "@astro/engine-core";
 import { generateWorld } from "@astro/engine-world";
 import {
   DESKTOP_RENDER_BUDGET, GlobeView, MOBILE_RENDER_BUDGET, SurfaceView,
+  ZoomCompositor, ZoomController, ZoomInput, ZOOM_GLOBE_T, ZOOM_ORBIT_START, ZOOM_LAND_T,
+  cloudVeilOpacity, globeBlendForT, globeDistanceForT, hudViewModeForT, isGlobeInputZone, isSurfaceInputZone,
+  seasonVeilTint, shortestLonDelta, smoothstep, surfaceDistanceForT, surfacePitchForT, zoomZoneForT,
   type FrameContext, type GlobePin, type GlobeSeasonState, type ViewportSize,
 } from "@astro/engine-render";
 import { createAnimalRenderer, createHumanRenderer } from "@astro/engine-assets";
@@ -42,8 +47,8 @@ const toUiChronicle = (entries: readonly ChronicleEntry[]): ChronicleUiEntry[] =
 
 /** World starts in vibrant Nordic summer. */
 const INITIAL_SEASON: SeasonId = "summer";
-/** Globe camera distance when (re)entering globe mode (Earth radius = 1). */
-const GLOBE_VIEW_DISTANCE = 2.6;
+/** Globe camera distance at zoomT = 1 on a landscape screen (Earth radius = 1). */
+const GLOBE_ORBIT_FAR = 3.1;
 /**
  * game-astro's yearProgress starts at the spring equinox (0 = early spring),
  * the globe's at 1 January: shift by ~20 March (79/365).
@@ -53,8 +58,8 @@ const SIM_TO_GLOBE_YEAR_OFFSET = 79 / 365;
 const SEASON_PUSH_EPS = 0.002;
 
 /** Pull the camera back on narrow (portrait) screens so the whole Earth fits. */
-const globeDistanceFor = (vp: { width: number; height: number }): number =>
-  GLOBE_VIEW_DISTANCE * Math.max(1, 0.7 / Math.max(0.3, vp.width / Math.max(1, vp.height)));
+const orbitFarFor = (vp: { width: number; height: number }): number =>
+  GLOBE_ORBIT_FAR * Math.max(1, 0.7 / Math.max(0.3, vp.width / Math.max(1, vp.height)));
 
 const toGlobePin = (s: GlobeLandingSite): GlobePin => ({ id: s.id, nameNb: s.nameNb, lat: s.lat, lon: s.lon, isHome: s.isHome, unlocked: s.unlocked });
 const toHudSite = (s: GlobeLandingSite): HudSiteInfo => ({ id: s.id, nameNb: s.nameNb, regionNb: s.regionNb, descriptionNb: s.descriptionNb, unlocked: s.unlocked });
@@ -85,6 +90,8 @@ function main(): void {
   const renderer = new THREE.WebGLRenderer({ canvas, context: gl, antialias: !isMobile });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  // Several passes per frame during the cloud dive: reset the counters once per frame ourselves.
+  renderer.info.autoReset = false;
 
   const dprFor = (): number => Math.min(2, budget.dprRange[1], Math.max(budget.dprRange[0], devicePixelRatio || 1));
   const viewport = (): ViewportSize => ({ width: canvas.clientWidth || innerWidth, height: canvas.clientHeight || innerHeight, dpr: dprFor() });
@@ -98,8 +105,9 @@ function main(): void {
     buildings: createSettlementBuildings, humanRenderer: createHumanRenderer({ castShadow: !isMobile }),
     animalRenderer: createAnimalRenderer({ castShadow: !isMobile }),
   });
-  // Globe owns the canvas input at start: surface camera controls stay detached.
+  // Globe owns the canvas input at start (zoomT = 0.86): surface camera controls stay detached.
   view.setInputEnabled(false);
+  const zoom = new ZoomController({ initialT: ZOOM_GLOBE_T });
   view.mount(renderer, viewport());
 
   // Season source of truth: the simulation (fallback state when the world has no settlement site).
@@ -117,7 +125,10 @@ function main(): void {
   const globe = new GlobeView({
     pins: GLOBE_LANDING_SITES.map(toGlobePin),
     initialLat: HOME_SITE.lat - 6, initialLon: HOME_SITE.lon + 2,
-    initialDistance: globeDistanceFor(viewport()),
+    initialDistance: globeDistanceForT(ZOOM_GLOBE_T, orbitFarFor(viewport())),
+    minDistance: 1.03,
+    // Landing is driven by the continuous zoom, not by a distance threshold.
+    zoomToSurfaceThreshold: 0,
     pixelRatio: dprFor(),
     onSelectPin(pin) {
       const site = siteById(pin.id);
@@ -133,14 +144,19 @@ function main(): void {
         selectedSite = toHudSite(site);
         setViewMode("surface");
       } else {
-        // Locked region: show it in the card and back off instead of landing.
+        // Locked region: show it in the card and stay in orbit.
         if (site) selectedSite = toHudSite(site);
-        globe.setDistance(1.8);
+        zoom.flyTo(Math.max(zoom.zoomT, 0.9));
         hud.update({ selectedSite });
       }
     },
   });
+  globe.zoomInputEnabled = false;
   globe.attachControls(canvas);
+  // One shared wheel / pinch zoom for both views.
+  const zoomInput = new ZoomInput((dz) => zoom.zoomBy(dz));
+  zoomInput.attach(canvas);
+  const compositor = new ZoomCompositor({ samples: isMobile ? 0 : 4 });
 
   let lastPushed: { season: SeasonId; yearProgress: number } | null = null;
   const pushSeason = (force = false): void => {
@@ -247,7 +263,9 @@ function main(): void {
       setViewMode("surface");
     },
     onFocusVillage() {
-      view.focusSettlement(closeUp);
+      const f = view.getSettlementFocus(closeUp);
+      view.rig.flyTo({ target: f.target, yaw: f.yaw });
+      zoom.flyTo(closeUp ? 0.1 : ZOOM_LAND_T);
       closeUp = !closeUp;
     },
     onNewWorld() {
@@ -260,6 +278,7 @@ function main(): void {
         view.setEra(era);
         sim = makeSim();
         sim?.setTimeScale(speed);
+        updateSurfaceRange();
         pushSeason(true);
         view.clearGodPowerEffects();
         closeUp = false;
@@ -275,29 +294,85 @@ function main(): void {
     },
   });
 
-  // --- Orbit <-> Surface ----------------------------------------------------------
+  // --- Continuous zoom: Surface <-> clouds <-> Orbit ----------------------------
+  /** Buttons never hard-cut: they fly along the same continuous zoom curve. */
   function setViewMode(mode: HudViewMode): void {
-    if (mode === viewMode) return;
-    viewMode = mode;
-    pointers.clear();
-    multiTouch = false;
-    view.setGodPowerReticle(0, 0, 1, false);
-    if (mode === "globe") {
-      view.setInputEnabled(false);
-      globe.attachControls(canvasEl);
-      const site = selectedSite ? siteById(selectedSite.id) : HOME_SITE;
-      if (site) globe.focusLatLon(site.lat - 6, site.lon + 2);
-      globe.setDistance(globeDistanceFor(viewport()));
-    } else {
-      globe.detachControls();
-      view.setInputEnabled(true);
-      view.focusSettlement(false);
+    if (mode === "globe") zoom.flyToGlobe();
+    else zoom.flyToSurface();
+    audio.playUiClick();
+  }
+
+  const homeTargetFor = (t: number): { lat: number; lon: number } => {
+    const off = smoothstep(ZOOM_ORBIT_START, 0.95, t);
+    return { lat: HOME_SITE.lat - 6 * off, lon: HOME_SITE.lon + 2 * off };
+  };
+  /** The globe orientation the user left it at (free rotation in high orbit). */
+  let globeFree = homeTargetFor(ZOOM_GLOBE_T);
+  let prevZoomT = zoom.zoomT;
+  let surfaceInput = false;
+  let surfaceRange = { near: 20, far: 400 };
+  const updateSurfaceRange = (): void => {
+    const t = view.currentWorld.terrain;
+    const w = t.width * t.data.tileSize;
+    const close = view.getSettlementFocus(true);
+    surfaceRange = { near: Math.max(8, close.distance * 0.55), far: Math.max(close.distance * 2, w * 1.05) };
+  };
+  updateSurfaceRange();
+
+  /** Per-frame: input ownership, both cameras and the HUD from the single zoomT. */
+  const applyZoom = (z: number): void => {
+    // Coming down out of orbit: put the surface camera over the village (it is still invisible).
+    if (z < ZOOM_ORBIT_START && prevZoomT >= ZOOM_ORBIT_START) {
+      const f = view.getSettlementFocus(false);
+      view.rig.flyTo({ target: f.target, yaw: f.yaw }, true);
+    }
+    prevZoomT = z;
+    // Gesture ownership: surface below 0.48, globe above 0.62, neither in the clouds.
+    const wantSurface = isSurfaceInputZone(z);
+    if (wantSurface !== surfaceInput) {
+      surfaceInput = wantSurface;
+      view.setInputEnabled(wantSurface);
+      if (!wantSurface) { pointers.clear(); multiTouch = false; view.setGodPowerReticle(0, 0, 1, false); }
+    }
+    view.rig.zoomInputEnabled = false;
+    const wantGlobe = isGlobeInputZone(z);
+    if (wantGlobe !== globe.controlsAttached) {
+      if (wantGlobe) globe.attachControls(canvasEl);
+      else globe.detachControls();
     }
     canvasEl.style.touchAction = "none";
-    resize();
-    audio.playUiClick();
-    hud.update(hudState());
-  }
+    // Surface camera.
+    if (z < ZOOM_ORBIT_START) view.rig.setFraming(surfaceDistanceForT(z, surfaceRange.near, surfaceRange.far), surfacePitchForT(z));
+    // Globe camera: locks onto Nordfjord below ~0.8, free rotation above.
+    if (z > 0.45) {
+      const lock = 1 - smoothstep(0.66, 0.8, z);
+      const dist = globeDistanceForT(z, orbitFarFor(viewport()));
+      if (lock > 0) {
+        const tgt = homeTargetFor(z);
+        globe.setView(globeFree.lat + (tgt.lat - globeFree.lat) * lock, globeFree.lon + shortestLonDelta(globeFree.lon, tgt.lon) * lock, dist);
+        if (lock >= 0.999) globeFree = homeTargetFor(ZOOM_GLOBE_T);
+      } else {
+        globeFree = { lat: globe.lat, lon: globe.lon };
+        globe.setDistance(dist, true);
+      }
+    }
+    // HUD layout switches at the cloud midpoint (CSS fades it in).
+    const vm = hudViewModeForT(z);
+    if (vm !== viewMode) {
+      viewMode = vm;
+      hud.update(hudState());
+    }
+    hudRoot!.classList.toggle("is-zoom-flight", zoomZoneForT(z) === "transition");
+  };
+
+  // Gentle HUD glide instead of popping when the layout switches mid-cloud.
+  const hudStyle = document.createElement("style");
+  hudStyle.textContent = [
+    "@keyframes astroHudGlide { from { opacity: 0; } to { opacity: 1; } }",
+    "#hud .astro-ui-globe:not([hidden]), #hud .astro-ui-bottom:not([hidden]), #hud .astro-ui-res:not([hidden]) { animation: astroHudGlide .55s cubic-bezier(.2,.7,.2,1) backwards; transition: opacity .35s ease; }",
+    "#hud.is-zoom-flight .astro-ui-globe, #hud.is-zoom-flight .astro-ui-bottom, #hud.is-zoom-flight .astro-ui-res { opacity: .6; }",
+  ].join("\n");
+  document.head.appendChild(hudStyle);
 
   pushSeason(true);
   hud.update(hudState());
@@ -312,14 +387,14 @@ function main(): void {
   let multiTouch = false;
 
   const updateReticle = (clientX: number, clientY: number): void => {
-    if (activePower === "pointer" || viewMode !== "surface") return;
+    if (activePower === "pointer" || !isSurfaceInputZone(zoom.zoomT)) return;
     const hit = view.pickTerrainPoint(clientX, clientY);
     if (hit) view.setGodPowerReticle(hit.x, hit.z, powerRadius(activePower), true, RETICLE_COLOR[activePower]);
     else view.setGodPowerReticle(0, 0, 1, false);
   };
 
   const castPower = (power: GodPowerId, clientX: number, clientY: number): void => {
-    if (!sim || viewMode !== "surface") return;
+    if (!sim || !isSurfaceInputZone(zoom.zoomT)) return;
     const hit = view.pickTerrainPoint(clientX, clientY);
     if (!hit) return;
     const res = sim.applyGodPower(power, hit.x, hit.z);
@@ -336,7 +411,7 @@ function main(): void {
   };
 
   canvas.addEventListener("pointerdown", (e) => {
-    if (viewMode !== "surface") return;
+    if (!isSurfaceInputZone(zoom.zoomT)) return;
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, moved: 0 });
     if (pointers.size > 1) multiTouch = true;
   });
@@ -373,11 +448,14 @@ function main(): void {
     elapsed += dt;
     if (dt > 0) fps += (1 / dt - fps) * 0.08;
     loop.advance(dt, () => {});
+    const z = zoom.update(dt);
+    const zone = zoomZoneForT(z);
+    applyZoom(z);
     // The simulation keeps ticking in both modes (seasons advance on the globe too).
     if (sim) {
       sim.step(dt);
       if (sim.era !== era) applyEra(sim.era, true);
-      if (viewMode === "surface") {
+      if (zone !== "orbit") {
         view.updateHumans(sim.getHumans(), sim.era, dt);
         view.updateAnimals(sim.getAnimals(), dt);
         view.syncGodPowerEffects(sim.getActiveEffects(), sim.simTime);
@@ -386,13 +464,22 @@ function main(): void {
     pushSeason();
     frame.deltaSeconds = dt; frame.elapsedSeconds = elapsed; frame.alpha = loop.alpha; frame.tick = loop.tick;
     const ctx = frame as FrameContext;
-    if (viewMode === "globe") {
+    renderer.info.reset();
+    if (zone === "orbit") {
       globe.update(dt);
       globe.render(renderer);
-    } else {
+    } else if (zone === "surface") {
       view.update(ctx);
       view.render(renderer, ctx);
+    } else {
+      // Atmospheric dive: both views into HDR targets, composited through the cloud veil.
+      view.update(ctx);
+      globe.update(dt);
+      compositor.render(renderer, () => view.render(renderer, ctx), () => globe.render(renderer), {
+        blend: globeBlendForT(z), veil: cloudVeilOpacity(z), zoomT: z, time: elapsed, tint: seasonVeilTint(currentSeason()),
+      });
     }
+    compositor.tick(dt);
     frameStats.drawCalls = renderer.info.render.calls;
     frameStats.triangles = renderer.info.render.triangles;
     hudTimer += dt;
@@ -418,6 +505,16 @@ function main(): void {
   // Small debug hook for automated QA.
   const getStats = () => ({
     viewMode,
+    zoomT: zoom.zoomT,
+    zone: zoomZoneForT(zoom.zoomT),
+    flying: zoom.isFlying,
+    veil: cloudVeilOpacity(zoom.zoomT),
+    blend: globeBlendForT(zoom.zoomT),
+    compositorAllocated: compositor.allocated,
+    surfaceInput: view.isInputEnabled,
+    globeInput: globe.controlsAttached,
+    globeDistance: globe.distance,
+    surfaceDistance: view.rig.state.distance,
     season: currentSeason().season,
     seasonLabel: currentSeason().labelNb,
     yearProgress: currentSeason().yearProgress,
@@ -431,7 +528,12 @@ function main(): void {
     weatherVisible: view.seasonalWeather.points.visible,
     surface: { ...view.getStats() },
   });
-  (globalThis as unknown as { __ASTRO_DEBUG__?: unknown }).__ASTRO_DEBUG__ = { setViewMode, setSeason, getStats };
+  (globalThis as unknown as { __ASTRO_DEBUG__?: unknown }).__ASTRO_DEBUG__ = {
+    setZoomT: (t: number) => zoom.setZoomT(t),
+    flyToSurface: () => zoom.flyToSurface(),
+    flyToGlobe: () => zoom.flyToGlobe(),
+    setViewMode, setSeason, getStats,
+  };
 }
 
 main();

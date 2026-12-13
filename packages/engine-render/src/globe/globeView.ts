@@ -81,6 +81,8 @@ export class GlobeView {
   readonly zoomToSurfaceThreshold: number;
 
   onZoomToSurface: ((siteId: string) => void) | undefined;
+  /** When false, wheel / pinch do not change the distance (an external zoom driver owns it). */
+  zoomInputEnabled = true;
   onSelectPin: ((pin: GlobePin) => void) | undefined;
 
   private velLat = 0;
@@ -277,6 +279,18 @@ export class GlobeView {
     this.targetDistance = THREE.MathUtils.clamp(distance, this.minDistance, this.maxDistance);
     if (immediate) { this.distance = this.targetDistance; this.applyCamera(); }
   }
+
+  /** Place the camera immediately (continuous zoom driver). */
+  setView(lat: number, lon: number, distance: number): void {
+    this.lat = THREE.MathUtils.clamp(lat, -85, 85);
+    this.lon = wrapLon(lon);
+    this.focusTarget = null;
+    this.velLat = this.velLon = 0;
+    this.targetDistance = this.distance = THREE.MathUtils.clamp(distance, this.minDistance, this.maxDistance);
+    this.applyCamera();
+  }
+
+  get controlsAttached(): boolean { return this.dom !== null; }
 
   zoomBy(factor: number): void { this.setDistance(this.targetDistance * factor); }
 
@@ -492,7 +506,7 @@ export class GlobeView {
     prev.x = e.clientX; prev.y = e.clientY;
     if (this.pointers.size >= 2) {
       const d = this.currentPinchDist();
-      if (this.pinchDist > 0 && d > 0) {
+      if (this.zoomInputEnabled && this.pinchDist > 0 && d > 0) {
         const ratio = this.pinchDist / d;
         this.targetDistance = THREE.MathUtils.clamp(1 + (this.targetDistance - 1) * ratio, this.minDistance, this.maxDistance);
       }
@@ -522,6 +536,7 @@ export class GlobeView {
 
   private readonly onWheel = (e: WheelEvent): void => {
     e.preventDefault();
+    if (!this.zoomInputEnabled) return;
     const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
     const f = Math.exp(THREE.MathUtils.clamp(dy, -200, 200) * 0.0015);
     this.targetDistance = THREE.MathUtils.clamp(1 + (this.targetDistance - 1) * f, this.minDistance, this.maxDistance);

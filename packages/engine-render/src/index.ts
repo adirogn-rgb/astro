@@ -12,6 +12,7 @@ export * from "./roads/index.js";
 export * from "./humans/index.js";
 export * from "./animals/index.js";
 export * from "./globe/index.js";
+export * from "./transition/index.js";
 export { SeasonalWeatherSystem, SEASONAL_WEATHER_THRESHOLD } from "./atmosphere/index.js";
 export { applySeasonToAll, type SeasonUniforms } from "./materials/index.js";
 

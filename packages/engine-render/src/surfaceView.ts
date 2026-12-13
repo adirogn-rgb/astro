@@ -362,6 +362,14 @@ export class SurfaceView implements SceneView {
     this.rig.flyTo({ target: { x: t.width * ts / 2, z: t.depth * ts / 2 }, distance: t.width * ts * 0.65 });
   }
 
+  /** Settlement framing (or map-centre fallback) for the continuous zoom driver. */
+  getSettlementFocus(closeUp = false): { target: { x: number; z: number }; distance: number; yaw: number; pitch: number } {
+    const f = this.focusFor(closeUp);
+    if (f) return { target: { x: f.target.x, z: f.target.z }, distance: f.distance, yaw: f.yaw, pitch: f.pitch };
+    const t = this.world.terrain, ts = t.data.tileSize;
+    return { target: { x: t.width * ts / 2, z: t.depth * ts / 2 }, distance: t.width * ts * (closeUp ? 0.3 : 0.65), yaw: Math.PI * 0.25, pitch: 0.9 };
+  }
+
   /** Replace the world (e.g. "Ny verden") without reloading. */
   setWorld(world: GeneratedWorld): void {
     this.world = world;

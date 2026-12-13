@@ -38,6 +38,10 @@ export class CameraRig {
   private pinchMidY = 0;
   private el: HTMLElement | null = null;
   private readonly tmp = new THREE.Vector3();
+  /** When false, wheel / pinch do not change the distance (an external zoom driver owns it). */
+  zoomInputEnabled = true;
+  private framed = false;
+  private pitchOffset = 0;
 
   constructor(options: CameraRigOptions) {
     this.opts = {
@@ -146,8 +150,25 @@ export class CameraRig {
 
   rotateBy(dYaw: number, dPitch: number): void {
     this.goal.yaw += dYaw;
-    this.goal.pitch += dPitch;
+    if (this.framed) this.pitchOffset = Math.min(0.25, Math.max(-0.3, this.pitchOffset + dPitch));
+    else this.goal.pitch += dPitch;
   }
+
+  /**
+   * External framing (continuous zoom driver): sets distance + base pitch, ignoring maxDistance
+   * so the camera can climb into the clouds. User tilt is kept as a small pitch offset.
+   */
+  setFraming(distance: number, pitch: number, immediate = true): void {
+    this.framed = true;
+    const g = this.goal, s = this.state;
+    g.distance = Math.max(this.opts.minDistance, distance);
+    const [pMin, pMax] = this.pitchLimits(g.distance);
+    g.pitch = Math.min(pMax, Math.max(pMin, pitch + this.pitchOffset));
+    if (immediate) { s.distance = g.distance; s.pitch = g.pitch; }
+  }
+
+  clearFraming(): void { this.framed = false; this.pitchOffset = 0; }
+  get isFramed(): boolean { return this.framed; }
 
   private readonly onContext = (e: Event): void => e.preventDefault();
   private readonly onBlur = (): void => this.keys.clear();
@@ -159,6 +180,7 @@ export class CameraRig {
   private readonly onKeyUp = (e: KeyboardEvent): void => { this.keys.delete(e.key.toLowerCase()); };
   private readonly onWheel = (e: WheelEvent): void => {
     e.preventDefault();
+    if (!this.zoomInputEnabled) return;
     const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
     this.zoomBy(Math.exp(Math.max(-200, Math.min(200, delta)) * 0.0015));
   };
@@ -193,7 +215,7 @@ export class CameraRig {
       const dist = Math.hypot(b.x - a.x, b.y - a.y);
       const ang = Math.atan2(b.y - a.y, b.x - a.x);
       const midY = (a.y + b.y) / 2;
-      if (this.pinchDist > 0 && dist > 0) this.zoomBy(this.pinchDist / dist);
+      if (this.zoomInputEnabled && this.pinchDist > 0 && dist > 0) this.zoomBy(this.pinchDist / dist);
       let dAng = ang - this.pinchAngle;
       if (dAng > Math.PI) dAng -= Math.PI * 2;
       if (dAng < -Math.PI) dAng += Math.PI * 2;
@@ -229,8 +251,8 @@ export class CameraRig {
     if (kx || ky) { this.panPixels(kx, ky); this.velX = this.velZ = 0; }
     if (k.has("q")) g.yaw += 1.6 * dt;
     if (k.has("e")) g.yaw -= 1.6 * dt;
-    if (k.has("r")) g.pitch += 0.9 * dt;
-    if (k.has("f")) g.pitch -= 0.9 * dt;
+    if (k.has("r")) this.rotateBy(0, 0.9 * dt);
+    if (k.has("f")) this.rotateBy(0, -0.9 * dt);
     // Inertia after release.
     if (this.pointers.size === 0) {
       g.x += this.velX * dt; g.z += this.velZ * dt;

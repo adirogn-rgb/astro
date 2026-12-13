@@ -5,7 +5,7 @@
  * - iOS Safari: resumes the context on the first pointerdown/touchstart/keydown.
  * - Headless/Node: every method is a safe no-op and never throws.
  */
-import type { GodPowerUiId, HudEraId } from "./types.js";
+import type { HudEraId, HudPowerId } from "./types.js";
 
 export interface AstroAudio {
   /** True when Web Audio exists in this environment. */
@@ -30,7 +30,7 @@ export interface AstroAudio {
   /** Bright Nordic three-note fanfare for an era change. */
   playEraFanfare(era?: HudEraId): void;
   /** Dispatches the right sound for a god power. */
-  playPower(power: GodPowerUiId): void;
+  playPower(power: HudPowerId): void;
   /** Removes unlock listeners and closes the context. Idempotent. */
   dispose(): void;
 }
@@ -374,6 +374,7 @@ export function createAstroAudio(options: AstroAudioOptions = {}): AstroAudio {
         case "rain": api.playRain(); break;
         case "raise_land": api.playEarth("raise"); break;
         case "lower_land": api.playEarth("lower"); break;
+        case "meteor": api.playEarth("lower"); break;
         default: break;
       }
     },

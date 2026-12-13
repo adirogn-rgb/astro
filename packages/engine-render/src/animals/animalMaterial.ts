@@ -1,16 +1,19 @@
 /**
- * Animal material (sheep, deer, bird): linear-PBR MeshStandardMaterial with
+ * Animal material (sheep, deer, bird, fish, whale): linear-PBR MeshStandardMaterial with
  * vertex colours, flat shading and shader-driven animation.
  *   attribute float aPartId; // quadrupeds: 0 body, 1 head/neck, 2 FL, 3 FR, 4 BL, 5 BR
  *                            // bird: 0 body/beak/tail, 2 left wing (-X), 3 right wing (+X)
+ *                            // fish/whale: 0 body/fins, 2 tail (fish: side-to-side, whale: fluke up-down)
  *   attribute vec4  aAnim;   // per instance: (phase, moveAmp, grazeAmp, flapAmp)
  * Owner: Astro 3D & Modeller.
  */
 import * as THREE from "three";
 import { injectChunk } from "../materials/shaderUtils.js";
 
-export type AnimalSpecies = "sheep" | "deer" | "bird";
-export const ANIMAL_SPECIES: readonly AnimalSpecies[] = ["sheep", "deer", "bird"];
+export type AnimalSpecies = "sheep" | "deer" | "bird" | "fish" | "whale";
+export const ANIMAL_SPECIES: readonly AnimalSpecies[] = ["sheep", "deer", "bird", "fish", "whale"];
+/** Swimmers keep their own (simulation) y, like birds. */
+export const AQUATIC_SPECIES: ReadonlySet<AnimalSpecies> = new Set<AnimalSpecies>(["fish", "whale"]);
 
 export const ANIMAL_PART_ATTRIBUTE = "aPartId";
 export const ANIMAL_ANIM_ATTRIBUTE = "aAnim";
@@ -20,6 +23,7 @@ export const ANIMAL_PART_IDS = {
   body: 0, head: 1,
   legFL: 2, legFR: 3, legBL: 4, legBR: 5,
   wingL: 2, wingR: 3,
+  tail: 2,
 } as const;
 
 /** Rig shared by animalBuilder (geometry) and the shader (pivots, metres, model space, facing +Z). */
@@ -45,6 +49,9 @@ export const ANIMAL_RIGS: Readonly<Record<AnimalSpecies, AnimalRig>> = {
   sheep: { legPivotY: 0.42, frontLegZ: 0.24, backLegZ: -0.26, neckPivotY: 0.66, neckPivotZ: 0.28, legSwing: 0.55, grazeAngle: 1.05, bob: 0.03, flap: 0 },
   deer: { legPivotY: 0.78, frontLegZ: 0.3, backLegZ: -0.3, neckPivotY: 1.0, neckPivotZ: 0.3, legSwing: 0.62, grazeAngle: 1.2, bob: 0.05, flap: 0 },
   bird: { legPivotY: 0, frontLegZ: 0, backLegZ: 0, neckPivotY: 0, neckPivotZ: 0, legSwing: 0, grazeAngle: 0, bob: 0.045, flap: 0.72 },
+  // Swimmers: backLegZ = tail pivot Z, legSwing = tail sweep (rad), bob = body sway.
+  fish: { legPivotY: 0, frontLegZ: 0, backLegZ: -0.08, neckPivotY: 0, neckPivotZ: 0, legSwing: 0.55, grazeAngle: 0, bob: 0.12, flap: 0 },
+  whale: { legPivotY: 0, frontLegZ: 0, backLegZ: -0.95, neckPivotY: 0, neckPivotZ: 0, legSwing: 0.42, grazeAngle: 0, bob: 0.05, flap: 0 },
 };
 
 const f = (v: number): string => (Number.isInteger(v) ? v.toFixed(1) : String(v));
@@ -64,6 +71,17 @@ vec3 astroAnimRotXDir( vec3 n, float a ) {
 	float s = sin( a );
 	return vec3( n.x, n.y * c - n.z * s, n.y * s + n.z * c );
 }
+vec3 astroAnimRotY( vec3 p, float pivotZ, float a ) {
+	float c = cos( a );
+	float s = sin( a );
+	float z = p.z - pivotZ;
+	return vec3( p.x * c + z * s, p.y, pivotZ - p.x * s + z * c );
+}
+vec3 astroAnimRotYDir( vec3 n, float a ) {
+	float c = cos( a );
+	float s = sin( a );
+	return vec3( n.x * c + n.z * s, n.y, -n.x * s + n.z * c );
+}
 vec3 astroAnimRotZ( vec3 p, float a ) {
 	float c = cos( a );
 	float s = sin( a );
@@ -74,6 +92,34 @@ vec3 astroAnimRotZ( vec3 p, float a ) {
 /** Species-specific vertex snippets: [after beginnormal_vertex, after begin_vertex]. */
 export function animalShaderSnippets(species: AnimalSpecies): { readonly normal: string; readonly position: string } {
   const r = ANIMAL_RIGS[species];
+  if (species === "fish") {
+    // Side-to-side tail beat + gentle whole-body S-sway (yaw about the tail pivot).
+    return {
+      normal: `
+float astroTailA = sin( aAnim.x * 2.0 ) * ${f(r.legSwing)} * aAnim.y;
+float astroSwayA = sin( aAnim.x * 2.0 + 1.2 ) * ${f(r.bob)} * aAnim.y;
+float astroNA = astroSwayA + ( aPartId > 1.5 ? astroTailA : 0.0 );
+objectNormal = astroAnimRotYDir( objectNormal, astroNA );
+`,
+      position: `
+if ( aPartId > 1.5 ) transformed = astroAnimRotY( transformed, ${f(r.backLegZ)}, astroTailA );
+transformed = astroAnimRotY( transformed, 0.0, astroSwayA );
+`,
+    };
+  }
+  if (species === "whale") {
+    // Slow up-down fluke stroke (pitch about the tail pivot) + soft body undulation.
+    return {
+      normal: `
+float astroFlukeA = aPartId > 1.5 ? sin( aAnim.x ) * ${f(r.legSwing)} * aAnim.y : 0.0;
+objectNormal = astroAnimRotXDir( objectNormal, astroFlukeA );
+`,
+      position: `
+if ( aPartId > 1.5 ) transformed = astroAnimRotX( transformed, 0.0, ${f(r.backLegZ)}, astroFlukeA );
+transformed.y += sin( aAnim.x + transformed.z * 0.9 ) * ${f(r.bob)} * aAnim.y;
+`,
+    };
+  }
   if (species === "bird") {
     return {
       normal: `
@@ -164,7 +210,12 @@ export function createFallbackAnimalGeometry(species: AnimalSpecies): THREE.Buff
   const r = ANIMAL_RIGS[species];
   type Box = { w: number; h: number; d: number; x: number; y: number; z: number; c: readonly [number, number, number]; id: number };
   const boxes: Box[] = [];
-  if (species === "bird") {
+  if (species === "fish" || species === "whale") {
+    const k = species === "fish" ? 1 : 4.5;
+    const back: [number, number, number] = species === "fish" ? [0.38, 0.5, 0.62] : [0.05, 0.08, 0.13];
+    boxes.push({ w: 0.1 * k, h: 0.1 * k, d: 0.4 * k, x: 0, y: 0, z: 0.05 * k, c: back, id: 0 });
+    boxes.push({ w: species === "fish" ? 0.02 : 0.6, h: species === "fish" ? 0.1 : 0.04, d: 0.12 * k, x: 0, y: 0, z: -0.2 * k, c: back, id: 2 });
+  } else if (species === "bird") {
     const white: [number, number, number] = [0.85, 0.86, 0.88];
     boxes.push({ w: 0.12, h: 0.1, d: 0.42, x: 0, y: 0, z: 0, c: white, id: 0 });
     boxes.push({ w: 0.48, h: 0.02, d: 0.12, x: -0.3, y: 0, z: 0, c: [0.5, 0.53, 0.56], id: 2 });

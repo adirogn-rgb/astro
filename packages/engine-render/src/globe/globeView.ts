@@ -1,20 +1,28 @@
 /**
- * GlobeView — mobile-friendly 3D Earth with live seasons (7 draw calls).
- * Earth · clouds (r 1.016) · atmosphere (r 1.055) · stars · Moon · pin instances · home halo.
+ * GlobeView — mobile-friendly 3D Earth with live seasons, Planetary Annihilation-style.
+ * Draw calls (idle, 10): relief terrain · glossy water sphere (r 1.0) · clouds (r 1.016) ·
+ * atmosphere (r 1.055) · stars · Moon · pin instances · home halo · 3D trees (instanced) ·
+ * 3D settlements (instanced). An active ExplosionVfxManager adds ≤ 3 and the home halo is
+ * hidden meanwhile, so the total never exceeds GLOBE_MAX_DRAW_CALLS (12).
  */
 import * as THREE from "three";
 import { bakeContinentMap, type ContinentMap } from "./continentMap.js";
+import { ExplosionVfxManager } from "./explosionVfx.js";
+import { applyTreeSeason, createGlobeFeatureMeshes, nightFactorAt, type GlobeTreeInstance } from "./globeFeatures.js";
+import { buildReliefSphereGeometry, terrainRadiusAt } from "./terrainRelief.js";
 import {
   createAtmosphereMaterial,
   createCloudMaterial,
   createGlobeMaterial,
   createMoonMaterial,
   createStarMaterial,
+  createWaterMaterial,
   type AtmosphereShaderMaterial,
   type CloudShaderMaterial,
   type GlobeShaderMaterial,
   type MoonShaderMaterial,
   type StarShaderMaterial,
+  type WaterShaderMaterial,
 } from "./globeMaterial.js";
 import {
   DEFAULT_GLOBE_PINS,
@@ -33,6 +41,10 @@ export const GLOBE_CLOUD_RADIUS = 1.016;
 export const GLOBE_ATMOSPHERE_RADIUS = 1.055;
 export const GLOBE_MOON_DISTANCE = 4.2;
 export const GLOBE_MOON_RADIUS = 0.22;
+/** Hard draw-call budget for globe mode (iPhone). */
+export const GLOBE_MAX_DRAW_CALLS = 12;
+/** World radius of a scale-1 explosion on the globe. */
+export const GLOBE_EXPLOSION_SCALE = 0.06;
 
 const UP = new THREE.Vector3(0, 1, 0);
 const Z = new THREE.Vector3(0, 0, 1);
@@ -68,6 +80,18 @@ export class GlobeView {
   readonly moon: THREE.Mesh<THREE.SphereGeometry, MoonShaderMaterial>;
   readonly pinMesh: THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   readonly homeHalo: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
+  /** Glossy sea-level ocean sphere (radius GLOBE_EARTH_RADIUS). */
+  readonly water: THREE.Mesh<THREE.SphereGeometry, WaterShaderMaterial>;
+  /** 600–900 low-poly trees planted radially on the relief (1 draw call). */
+  readonly trees: THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+  readonly treeData: readonly GlobeTreeInstance[];
+  /** Miniature glowing settlements at every pin (1 draw call). */
+  readonly settlements: THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+  /** Stylized PA explosions (0 draw calls idle, ≤ 3 active). */
+  readonly explosions: ExplosionVfxManager;
+  /** Sun light for the PBR (MeshStandardMaterial) trees, settlements and smoke. */
+  readonly sunLight: THREE.DirectionalLight;
+  readonly skyLight: THREE.HemisphereLight;
   readonly worldMap: ContinentMap;
   readonly pins: readonly GlobePin[];
 
@@ -100,6 +124,11 @@ export class GlobeView {
   private readonly raycaster = new THREE.Raycaster();
   private readonly homePin: GlobePin | undefined;
   private pinScale = -1;
+  private readonly pinRadii: number[];
+  private readonly tmpV = new THREE.Vector3();
+  private readonly tmpQ = new THREE.Quaternion();
+  private readonly tmpM = new THREE.Matrix4();
+  private readonly tmpS = new THREE.Vector3();
   private disposed = false;
 
   // controls
@@ -139,10 +168,19 @@ export class GlobeView {
     const texH = options.textureHeight ?? 256;
     this.worldMap = bakeContinentMap({ width: texW, height: texH });
 
-    // Earth
-    this.earth = new THREE.Mesh(new THREE.SphereGeometry(GLOBE_EARTH_RADIUS, 128, 64), createGlobeMaterial({ worldMap: this.worldMap.texture, textureWidth: texW, textureHeight: texH }));
+    // Earth: relief terrain sphere (land above sea level, sea floor below) + glossy water sphere
+    const wSeg = Math.max(32, Math.floor(options.terrainWidthSegments ?? 256));
+    const hSeg = Math.max(16, Math.floor(options.terrainHeightSegments ?? Math.round(wSeg / 2)));
+    this.earth = new THREE.Mesh(
+      buildReliefSphereGeometry(this.worldMap, wSeg, hSeg, GLOBE_EARTH_RADIUS),
+      createGlobeMaterial({ worldMap: this.worldMap.texture, textureWidth: texW, textureHeight: texH, bumpStrength: 4 }),
+    );
     this.earth.name = "GlobeEarth";
     this.earth.renderOrder = 0;
+    this.water = new THREE.Mesh(new THREE.SphereGeometry(GLOBE_EARTH_RADIUS, 128, 64), createWaterMaterial(this.worldMap.texture));
+    this.water.name = "GlobeWater";
+    this.water.renderOrder = 0;
+    this.pinRadii = this.pins.map((p) => this.getTerrainRadius(p.lat, p.lon));
     // Clouds
     this.clouds = new THREE.Mesh(new THREE.SphereGeometry(GLOBE_CLOUD_RADIUS, 96, 48), createCloudMaterial(this.worldMap.texture));
     this.clouds.name = "GlobeClouds";
@@ -180,12 +218,27 @@ export class GlobeView {
     this.homeHalo.visible = this.homePin !== undefined;
     if (this.homePin) {
       const n = latLonToVec3(this.homePin.lat, this.homePin.lon, 1);
-      this.homeHalo.position.copy(n).multiplyScalar(GLOBE_EARTH_RADIUS + 0.002);
+      this.homeHalo.position.copy(n).multiplyScalar(Math.max(GLOBE_EARTH_RADIUS, this.getTerrainRadius(this.homePin.lat, this.homePin.lon)) + 0.002);
       this.homeHalo.quaternion.setFromUnitVectors(Z, n);
     }
 
-    this.group.add(this.earth, this.pinMesh, this.homeHalo, this.clouds, this.atmosphere, this.moon);
-    this.scene.add(this.stars);
+    // Real 3D trees + settlements on the sphere
+    const feats = createGlobeFeatureMeshes(this.worldMap, this.pins, options.treeCount);
+    this.trees = feats.trees;
+    this.treeData = feats.treeData;
+    this.settlements = feats.settlements;
+    this.trees.renderOrder = 0;
+    this.settlements.renderOrder = 0;
+    // Explosions (hidden, 0 draw calls until spawned)
+    this.explosions = new ExplosionVfxManager({ baseScale: GLOBE_EXPLOSION_SCALE });
+    // Lights for PBR materials (lights add no draw calls; no shadow maps)
+    this.sunLight = new THREE.DirectionalLight(0xfff3e2, 3.0);
+    this.sunLight.name = "GlobeSun";
+    this.skyLight = new THREE.HemisphereLight(0x9fc4ff, 0x2a2018, 0.35);
+    this.skyLight.name = "GlobeSkyLight";
+
+    this.group.add(this.earth, this.water, this.trees, this.settlements, this.pinMesh, this.homeHalo, this.clouds, this.atmosphere, this.moon, this.explosions.group);
+    this.scene.add(this.stars, this.sunLight, this.sunLight.target, this.skyLight);
 
     this.season = seasonStateFromYearProgress(0.5);
     this.setSeasonState(this.season);
@@ -241,6 +294,9 @@ export class GlobeView {
     u.uCityGlow.value = Math.max(0, state.cityGlow ?? 1);
     const winterN = 0.5 + 0.5 * Math.cos(2 * Math.PI * yp);
     u.uAuroraStrength.value = 0.25 + 0.75 * Math.max(winterN, u.uAutumnWarmth.value);
+    this.water.material.uniforms.uYearProgress.value = yp;
+    this.water.material.uniforms.uSnowCoverage.value = u.uSnowCoverage.value;
+    applyTreeSeason(this.trees, this.treeData, this.season);
     this.sunDecl = state.sunTiltRad ?? solarDeclinationRad(yp);
     this.updateSun();
   }
@@ -256,6 +312,26 @@ export class GlobeView {
     this.earth.material.uniforms.uSunDir.value.copy(this.sunDir);
     this.clouds.material.uniforms.uSunDir.value.copy(this.sunDir);
     this.atmosphere.material.uniforms.uSunDir.value.copy(this.sunDir);
+    this.water.material.uniforms.uSunDir.value.copy(this.sunDir);
+    this.sunLight.position.copy(this.sunDir).multiplyScalar(10);
+  }
+
+  // -------------------------------------------------------------------------
+  // Terrain + explosions
+  // -------------------------------------------------------------------------
+
+  /** Terrain radius (Earth radii) at a lat/lon, matching the relief mesh. */
+  getTerrainRadius(lat: number, lon: number): number {
+    return terrainRadiusAt(this.worldMap, lat, lon) * GLOBE_EARTH_RADIUS;
+  }
+
+  /** Spawn a stylized explosion on the surface (sea level over water). */
+  triggerExplosion(lat: number, lon: number, scale = 1): void {
+    const n = latLonToVec3(lat, lon, 1, this.tmpV);
+    const r = Math.max(GLOBE_EARTH_RADIUS, this.getTerrainRadius(lat, lon));
+    this.tmpS.copy(n).multiplyScalar(r);
+    this.explosions.spawnExplosion(this.tmpS, n, scale);
+    this.homeHalo.visible = false;
   }
 
   // -------------------------------------------------------------------------
@@ -341,6 +417,13 @@ export class GlobeView {
     this.earth.material.uniforms.uTime.value = this.time;
     this.clouds.material.uniforms.uTime.value = this.time;
     this.stars.material.uniforms.uTime.value = this.time;
+    this.water.material.uniforms.uTime.value = this.time;
+    // settlement windows glow brighter when the focused region is in night
+    const nf = nightFactorAt(this.lat, this.lon, this.sunDir, this.tmpV);
+    this.settlements.material.emissiveIntensity = 0.55 + 2.4 * nf;
+    // explosions (home halo yields its draw call while explosions are alive → ≤ 12 total)
+    this.explosions.update(dt);
+    this.homeHalo.visible = this.homePin !== undefined && this.explosions.activeCount === 0;
     this.clouds.rotation.y = this.time * 0.006;
 
     // moon orbit (slightly inclined, tidally locked)
@@ -349,7 +432,7 @@ export class GlobeView {
     this.moon.position.set(Math.cos(a) * GLOBE_MOON_DISTANCE, Math.sin(a) * GLOBE_MOON_DISTANCE * 0.09, -Math.sin(a) * GLOBE_MOON_DISTANCE);
     this.moon.rotation.y = a + Math.PI;
     this.moon.updateMatrixWorld(true);
-    const inv = new THREE.Quaternion().copy(this.moon.quaternion).invert();
+    const inv = this.tmpQ.copy(this.moon.quaternion).invert();
     this.moon.material.uniforms.uSunDirLocal.value.copy(this.sunDir).applyQuaternion(inv);
 
     // pins + beacon
@@ -368,14 +451,15 @@ export class GlobeView {
     const s = THREE.MathUtils.clamp((this.distance - 0.95) / 2.25, 0.18, 1.4);
     if (!force && Math.abs(s - this.pinScale) < 0.004) return;
     this.pinScale = s;
-    const m = new THREE.Matrix4();
-    const q = new THREE.Quaternion();
-    const n = new THREE.Vector3();
-    const scl = new THREE.Vector3(s, s, s);
+    const m = this.tmpM;
+    const q = this.tmpQ;
+    const n = this.tmpV;
+    const scl = this.tmpS.set(s, s, s);
+    const pos = new THREE.Vector3();
     this.pins.forEach((p, i) => {
       latLonToVec3(p.lat, p.lon, 1, n);
       q.setFromUnitVectors(UP, n);
-      m.compose(n.clone().multiplyScalar(GLOBE_EARTH_RADIUS), q, scl);
+      m.compose(pos.copy(n).multiplyScalar(Math.max(GLOBE_EARTH_RADIUS, (this.pinRadii[i] ?? GLOBE_EARTH_RADIUS) - 0.001)), q, scl);
       this.pinMesh.setMatrixAt(i, m);
     });
     this.pinMesh.instanceMatrix.needsUpdate = true;
@@ -572,6 +656,10 @@ export class GlobeView {
     if (this.disposed) return;
     this.disposed = true;
     this.detachControls();
+    this.explosions.dispose();
+    this.settlements.material.emissiveMap?.dispose();
+    this.trees.dispose();
+    this.settlements.dispose();
     this.scene.traverse((o) => {
       const any = o as THREE.Object3D & { geometry?: THREE.BufferGeometry; material?: THREE.Material | THREE.Material[] };
       any.geometry?.dispose();

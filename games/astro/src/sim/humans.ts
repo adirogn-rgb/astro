@@ -20,6 +20,11 @@ export interface Human {
   activity: HumanActivity;
   /** Deterministic look variant 0..7. */
   variant: number;
+  /** Life DNA in [0, 1). */
+  dna: number;
+  name: string;
+  /** Seconds of meteor panic left (runs faster). */
+  panicT: number;
   intent: Intent;
   /** True while hauling harvest / wood back to storage. */
   carrying: boolean;
@@ -71,7 +76,20 @@ export function stateOf(a: HumanActivity): HumanState {
   return a === "walking" || a === "carrying" ? "walking" : a === "working" ? "working" : "resting";
 }
 
-export function createHuman(id: number, role: HumanRole, tileX: number, tileZ: number, home: number, map: WalkMap, rng: Prng): Human {
+/** Charming Norwegian Nugget names (32; unique for 32 consecutive ids). */
+export const NUGGET_NAMES: readonly string[] = [
+  "Torstein", "Astrid", "Halvor", "Sigrid", "Einar", "Ingrid", "Olav", "Freja",
+  "Bjørn", "Solveig", "Magnus", "Linnea", "Håkon", "Ragna", "Sverre", "Maja",
+  "Trygve", "Oda", "Leif", "Tuva", "Eirik", "Sunniva", "Ulrik", "Vilde",
+  "Gunnar", "Marit", "Anders", "Sølvi", "Knut", "Embla", "Rolf", "Idun",
+];
+
+/** Deterministic name for an id: stepping by 5 (coprime with 32) gives 32 distinct names before repeating. */
+export function nuggetName(id: number, nameBase: number): string {
+  return NUGGET_NAMES[(nameBase + (id - 1) * 5) % NUGGET_NAMES.length]!;
+}
+
+export function createHuman(id: number, role: HumanRole, tileX: number, tileZ: number, home: number, map: WalkMap, rng: Prng, nameBase = 0): Human {
   const ts = map.tileSize;
   let x = (tileX + rng.nextRange(-0.25, 0.25)) * ts, z = (tileZ + rng.nextRange(-0.25, 0.25)) * ts;
   if (!map.isWalkableWorld(x, z)) { x = tileX * ts; z = tileZ * ts; }
@@ -83,6 +101,7 @@ export function createHuman(id: number, role: HumanRole, tileX: number, tileZ: n
     speed: rng.nextRange(1.1, 1.6) * ts,
     path: [], pathPos: 0, goal: -1, timer: rng.nextRange(0.2, 2.5),
     home, safeX: x, safeZ: z, blessed: 0,
+    dna: rng.nextFloat(), name: nuggetName(id, nameBase), panicT: 0,
   };
 }
 
@@ -90,6 +109,7 @@ export function toRenderData(h: Human): HumanRenderData {
   return {
     id: h.id, x: h.x, y: h.y, z: h.z, yaw: h.yaw, walkPhase: h.walkPhase, role: h.role,
     energy: h.energy, food: h.food, mood: h.mood, state: stateOf(h.activity), activity: h.activity, variant: h.variant,
+    dna: h.dna, name: h.name,
   };
 }
 
@@ -135,7 +155,7 @@ export function moveHuman(h: Human, map: WalkMap, dt: number): boolean {
   const tx = (next % map.width) * ts, tz = Math.floor(next / map.width) * ts;
   const dx = tx - h.x, dz = tz - h.z;
   const dist = Math.hypot(dx, dz);
-  const stepLen = h.speed * dt * (0.6 + 0.4 * h.energy) * (h.carrying ? 0.85 : 1);
+  const stepLen = h.speed * dt * (0.6 + 0.4 * h.energy) * (h.carrying ? 0.85 : 1) * (h.panicT > 0 ? 1.9 : 1);
   let nx: number, nz: number;
   if (dist <= stepLen) { nx = tx; nz = tz; h.pathPos++; } else { nx = h.x + (dx / dist) * stepLen; nz = h.z + (dz / dist) * stepLen; }
   if (!map.isWalkableWorld(nx, nz)) {

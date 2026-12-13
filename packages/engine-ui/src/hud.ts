@@ -15,9 +15,10 @@ import { ERA_ICON, POWER_ICON, RESOURCE_ICON, SEASON_ICON, SPEED_ICON, VIEW_MODE
 import {
   HUD_SEASONS, HUD_SEASON_LABEL_NB, createDefaultHudState, isHudSeason, mergeHudState, nextSeason, seasonLabelNb,
 } from "./model.js";
+import { CURRENT_VERSION, PATCH_NOTES, markVersionSeen, shortVersion, shouldShowPatchNotes } from "./patchNotes.js";
 import { injectAstroHudStyles } from "./styles.js";
 import type {
-  AstroHudCallbacks, AstroHudResources, AstroHudState, AstroHudUpdate, ChronicleUiEntry, GodPowerUiId, HudEraId, HudSeason, HudSpeed,
+  AstroHudCallbacks, AstroHudResources, AstroHudState, AstroHudUpdate, ChronicleUiEntry, HudEraId, HudPowerId, HudSeason, HudSpeed,
   HudViewMode,
 } from "./types.js";
 
@@ -28,6 +29,8 @@ export interface AstroHudOptions {
   readonly audio?: AstroAudio;
   /** How long (ms) the collapsed chronicle bar glows after a new entry. Default 4000. */
   readonly freshMs?: number;
+  /** true = «Hva er nytt» åpnes ikke av seg selv ved montering (QA/tester). Knappen i menyen virker uansett. */
+  readonly disableAutoPatchNotes?: boolean;
 }
 
 export interface AstroHudHandle {
@@ -40,6 +43,11 @@ export interface AstroHudHandle {
   setMenuOpen(open: boolean): void;
   isChronicleOpen(): boolean;
   setChronicleOpen(open: boolean): void;
+  /** Åpner «Hva er nytt»-modalen (uten å lagre versjonen før den lukkes). */
+  openPatchNotes(): void;
+  /** Lukker «Hva er nytt»-modalen og husker at versjonen er sett. */
+  closePatchNotes(): void;
+  isPatchNotesOpen(): boolean;
   /** Removes DOM + listeners. Idempotent. */
   unmount(): void;
 }
@@ -61,13 +69,14 @@ const SPEED_LABEL_NB: Readonly<Record<HudSpeed, string>> = {
 };
 
 /** Korte, rene bokmål-etiketter for gudekreftene på smale skjermer (< 480 px). */
-const GOD_POWER_SHORT_LABEL_NB: Readonly<Record<GodPowerUiId, string>> = {
+const GOD_POWER_SHORT_LABEL_NB: Readonly<Record<HudPowerId, string>> = {
   pointer: "Peiker",
   spawn_humans: "Folk",
   bless: "Velsign",
   rain: "Regn",
   raise_land: "Hev",
   lower_land: "Senk",
+  meteor: "Meteor",
 };
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, parent?: HTMLElement | null, text?: string): HTMLElementTagNameMap[K] {
@@ -300,6 +309,17 @@ export function mountAstroHud(container: HTMLElement, callbacks: AstroHudCallbac
     callbacks.onFocusVillage?.();
   });
 
+  const newsBtn = btn("astro-ui-menu-action astro-ui-news-btn astro-ui-ctl", actions);
+  icon("sparkles", "", newsBtn);
+  h("span", "astro-ui-news-btn-text", newsBtn, "Hva er nytt");
+  h("span", "astro-ui-news-badge", newsBtn, "v" + shortVersion());
+  newsBtn.setAttribute("aria-haspopup", "dialog");
+  newsBtn.addEventListener("click", () => {
+    click();
+    setMenuOpen(false);
+    openPatchNotes();
+  });
+
   const makeSwitch = (label: string, icons: readonly AstroIconName[]): HTMLButtonElement => {
     const b = btn("astro-ui-switch astro-ui-ctl", menu);
     b.setAttribute("role", "switch");
@@ -389,7 +409,7 @@ export function mountAstroHud(container: HTMLElement, callbacks: AstroHudCallbac
   powers.setAttribute("role", "toolbar");
   powers.setAttribute("aria-label", "Gudekrefter");
   powers.setAttribute("aria-orientation", "horizontal");
-  const powerEls = new Map<GodPowerUiId, { b: HTMLButtonElement; cost: HTMLElement }>();
+  const powerEls = new Map<HudPowerId, { b: HTMLButtonElement; cost: HTMLElement }>();
   for (const id of GOD_POWER_IDS) {
     const b = btn("astro-ui-power astro-ui-ctl", powers);
     b.setAttribute("data-power", id);
@@ -405,6 +425,7 @@ export function mountAstroHud(container: HTMLElement, callbacks: AstroHudCallbac
       if (audio) audio.playPower(id);
       state = mergeHudState(state, { activePower: id });
       render();
+      callbacks.onSelectPower?.(id);
       callbacks.onPowerSelect?.(id);
     });
     powerEls.set(id, { b, cost });
@@ -465,6 +486,68 @@ export function mountAstroHud(container: HTMLElement, callbacks: AstroHudCallbac
     seasonSegBtns.set(sn, b);
   }
 
+  // ---------- «Hva er nytt»-modal ----------
+  const newsOverlay = h("div", "astro-ui-news", root);
+  newsOverlay.hidden = true;
+  const newsCard = h("section", "astro-ui-news-card astro-ui-panel", newsOverlay);
+  const newsTitleId = menu.id + "-nyheter";
+  newsCard.setAttribute("role", "dialog");
+  newsCard.setAttribute("aria-modal", "true");
+  newsCard.setAttribute("aria-labelledby", newsTitleId);
+  const newsHead = h("header", "astro-ui-news-head", newsCard);
+  const newsHeadText = h("div", "astro-ui-news-head-text", newsHead);
+  h("span", "astro-ui-news-version", newsHeadText, "v" + CURRENT_VERSION);
+  const newsTitle = h("h2", "astro-ui-news-title", newsHeadText, "Hva er nytt i Astro v" + shortVersion());
+  newsTitle.id = newsTitleId;
+  const newsClose = btn("astro-ui-news-close astro-ui-ctl", newsHead);
+  icon("close", "", newsClose);
+  newsClose.setAttribute("aria-label", "Lukk «Hva er nytt»");
+  newsClose.title = "Lukk";
+  const newsBody = h("div", "astro-ui-news-body", newsCard);
+  PATCH_NOTES.forEach((entry, i) => {
+    const sec = h("section", "astro-ui-news-entry" + (i === 0 ? " is-latest" : ""), newsBody);
+    sec.setAttribute("data-version", entry.version);
+    const head = h("h3", "astro-ui-news-entry-head", sec);
+    h("span", "astro-ui-news-entry-version", head, "v" + entry.version);
+    h("span", "astro-ui-news-entry-title", head, entry.titleNb);
+    if (entry.dateNb) h("span", "astro-ui-news-entry-date", head, entry.dateNb);
+    const list = h("ul", "astro-ui-news-list", sec);
+    for (const line of entry.highlightsNb) h("li", "", list, line);
+  });
+  const newsFoot = h("footer", "astro-ui-news-foot", newsCard);
+  const newsPlay = btn("astro-ui-news-play astro-ui-ctl", newsFoot, "Spill videre");
+
+  let newsOpen = false;
+  let newsReturnFocus: HTMLElement | null = null;
+  function openPatchNotes(): void {
+    if (newsOpen || !mounted) return;
+    newsOpen = true;
+    newsReturnFocus = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
+    newsOverlay.hidden = false;
+    newsBody.scrollTop = 0;
+    newsPlay.focus?.();
+  }
+  function closePatchNotes(): void {
+    if (!newsOpen) return;
+    newsOpen = false;
+    newsOverlay.hidden = true;
+    markVersionSeen(CURRENT_VERSION);
+    newsReturnFocus?.focus?.();
+    newsReturnFocus = null;
+  }
+  newsPlay.addEventListener("click", () => { click(); closePatchNotes(); });
+  newsClose.addEventListener("click", () => { click(); closePatchNotes(); });
+  newsOverlay.addEventListener("click", (e) => { if (e.target === newsOverlay) closePatchNotes(); });
+  // Enkel fokusfelle: Tab veksler mellom lukk-knappen og «Spill videre».
+  newsOverlay.addEventListener("keydown", (e) => {
+    const ke = e as KeyboardEvent;
+    if (ke.key !== "Tab") return;
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    const [first, last] = [newsClose, newsPlay];
+    if (ke.shiftKey && active === first) { last.focus?.(); e.preventDefault?.(); }
+    else if (!ke.shiftKey && active === last) { first.focus?.(); e.preventDefault?.(); }
+  });
+
   // ---------- Global lyttere ----------
   const onDocPointerDown = (e: Event): void => {
     if (!menuOpen) return;
@@ -474,7 +557,9 @@ export function mountAstroHud(container: HTMLElement, callbacks: AstroHudCallbac
   };
   const onKeyDown = (e: Event): void => {
     if ((e as KeyboardEvent).key !== "Escape") return;
-    if (menuOpen) {
+    if (newsOpen) {
+      closePatchNotes();
+    } else if (menuOpen) {
       setMenuOpen(false);
       menuBtn.focus?.();
     } else if (chronicleOpen) {
@@ -671,6 +756,7 @@ export function mountAstroHud(container: HTMLElement, callbacks: AstroHudCallbac
   }
 
   render();
+  if (!options.disableAutoPatchNotes && shouldShowPatchNotes()) openPatchNotes();
 
   return {
     element: root,
@@ -685,6 +771,9 @@ export function mountAstroHud(container: HTMLElement, callbacks: AstroHudCallbac
     setMenuOpen: (open) => setMenuOpen(open, false),
     isChronicleOpen: () => chronicleOpen,
     setChronicleOpen: (open) => setChronicleOpen(open, false),
+    openPatchNotes,
+    closePatchNotes,
+    isPatchNotesOpen: () => newsOpen,
     unmount() {
       if (!mounted) return;
       mounted = false;

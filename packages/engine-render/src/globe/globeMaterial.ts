@@ -1,5 +1,5 @@
 /**
- * Globe shaders: Earth (seasons, night lights, aurora), clouds, atmosphere, Moon, stars.
+ * Globe shaders: Earth (seasons, night lights, aurora), glossy water sphere, clouds, atmosphere, Moon, stars.
  * All are THREE.ShaderMaterial (no MeshStandardMaterial subclassing, no this.type override).
  * Shading in linear space; output goes through <tonemapping_fragment> (ACES on the renderer)
  * and <colorspace_fragment>. No sin()-hash: noise uses an arithmetic fract hash.
@@ -474,6 +474,128 @@ export function createStarMaterial(pixelRatio = 1): StarShaderMaterial {
   }) as StarShaderMaterial;
 }
 
+// ---------------------------------------------------------------------------
+// Water sphere (sea level, radius 1.0): glossy Planetary Annihilation-style ocean
+// ---------------------------------------------------------------------------
+
+export const WATER_VERTEX_SHADER = /* glsl */ `
+varying vec2 vUv;
+varying vec3 vWorldPos;
+varying vec3 vWorldNormal;
+varying vec3 vObjNormal;
+void main() {
+  vUv = uv;
+  vObjNormal = normalize(position);
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vWorldPos = wp.xyz;
+  vWorldNormal = normalize(mat3(modelMatrix) * normal);
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`;
+
+export const WATER_FRAGMENT_SHADER = /* glsl */ `
+uniform sampler2D uWorldMap;
+uniform vec3 uSunDir;
+uniform float uTime;
+uniform float uYearProgress;
+uniform float uSnowCoverage;
+uniform float uGloss;
+varying vec2 vUv;
+varying vec3 vWorldPos;
+varying vec3 vWorldNormal;
+varying vec3 vObjNormal;
+${GLOBE_NOISE_GLSL}
+void main() {
+  vec3 N = normalize(vWorldNormal);
+  vec3 P = normalize(vObjNormal);
+  vec3 V = normalize(cameraPosition - vWorldPos);
+  vec3 L = normalize(uSunDir);
+  vec4 m = texture2D(uWorldMap, vUv);
+  float h = m.r;
+  float det = m.a;
+  float depth = clamp((0.5 - h) * 2.0, 0.0, 1.0);
+  float latDeg = degrees(asin(clamp(P.y, -1.0, 1.0)));
+  float absLat = abs(latDeg);
+
+  // turquoise / jade shallows -> cerulean -> saturated sapphire deep ocean
+  vec3 cShallow = vec3(0.03, 0.62, 0.58);
+  vec3 cJade = vec3(0.02, 0.36, 0.42);
+  vec3 cMid = vec3(0.012, 0.16, 0.46);
+  vec3 cDeep = vec3(0.006, 0.045, 0.22);
+  vec3 ocean = mix(cShallow, cJade, smoothstep(0.0, 0.05, depth));
+  ocean = mix(ocean, cMid, smoothstep(0.05, 0.22, depth));
+  ocean = mix(ocean, cDeep, smoothstep(0.22, 0.8, depth));
+  // bright surf line right at the coast
+  float foam = (1.0 - smoothstep(0.0, 0.025, depth)) * (0.6 + 0.4 * gNoise3(P * 260.0 + vec3(uTime * 0.3)));
+  ocean = mix(ocean, vec3(0.75, 0.92, 0.9), foam * 0.45);
+
+  // seasonal sea ice (opposite hemispheres)
+  float hemi = smoothstep(-4.0, 4.0, latDeg);
+  float winterN = 0.5 + 0.5 * cos(6.2831853 * uYearProgress);
+  float winter = mix(1.0 - winterN, winterN, hemi);
+  float iceLat = mix(82.0, 64.0, winter * uSnowCoverage);
+  float seaIce = smoothstep(iceLat - 2.0, iceLat + 2.0, absLat + (det - 0.5) * 6.0);
+  ocean = mix(ocean, vec3(0.62, 0.72, 0.80), seaIce * 0.9);
+
+  // animated wave normal, faded with distance to avoid shimmer
+  float camDist = length(cameraPosition - vWorldPos);
+  float waveFade = 1.0 - smoothstep(0.6, 3.5, camDist);
+  vec3 wp = P * 140.0;
+  float t = uTime * 0.25;
+  vec3 wn = vec3(gNoise3(wp + vec3(t, 0.0, t * 0.7)), gNoise3(wp * 1.37 + vec3(-t * 0.8, t * 0.5, 4.1)), gNoise3(wp * 0.71 + vec3(2.3, -t * 0.6, t))) - 0.5;
+  vec3 Ns = normalize(N + (wn - N * dot(wn, N)) * (0.035 + 0.11 * waveFade));
+
+  float ndl = dot(N, L);
+  float dayGeo = smoothstep(-0.10, 0.18, ndl);
+  float diff = max(dot(Ns, L), 0.0) * smoothstep(-0.05, 0.1, ndl);
+  float twi = exp(-pow((ndl - 0.02) / 0.12, 2.0));
+  vec3 sunCol = vec3(1.0, 0.96, 0.90) * 3.0 * mix(vec3(1.0), vec3(1.35, 0.62, 0.30), twi);
+  vec3 lit = ocean * (sunCol * diff + vec3(0.020, 0.030, 0.050));
+  vec3 H = normalize(L + V);
+  float nh = max(dot(Ns, H), 0.0);
+  float spec = (pow(nh, 260.0) * 4.0 + pow(nh, 30.0) * 0.12) * uGloss;
+  float fres = pow(1.0 - max(dot(N, V), 0.0), 5.0);
+  float water = 1.0 - seaIce;
+  lit += water * (sunCol * spec * dayGeo + vec3(0.25, 0.5, 0.95) * fres * 0.4 * dayGeo);
+  float rim = pow(1.0 - max(dot(N, V), 0.0), 2.5);
+  lit += vec3(0.10, 0.24, 0.60) * rim * dayGeo * 0.8 + vec3(0.6, 0.25, 0.08) * rim * twi * 0.6;
+  float night = 1.0 - smoothstep(-0.18, 0.04, ndl);
+  lit += ocean * vec3(0.010, 0.014, 0.026) * night;
+
+  gl_FragColor = vec4(lit, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
+
+export type WaterShaderMaterial = THREE.ShaderMaterial & {
+  uniforms: {
+    uWorldMap: THREE.IUniform<THREE.Texture | null>;
+    uSunDir: THREE.IUniform<THREE.Vector3>;
+    uTime: THREE.IUniform<number>;
+    uYearProgress: THREE.IUniform<number>;
+    uSnowCoverage: THREE.IUniform<number>;
+    uGloss: THREE.IUniform<number>;
+  };
+};
+
+/** Glossy sea-level ocean sphere material (1 draw call). */
+export function createWaterMaterial(worldMap: THREE.Texture | null): WaterShaderMaterial {
+  return new THREE.ShaderMaterial({
+    name: "AstroGlobeWater",
+    uniforms: {
+      uWorldMap: { value: worldMap },
+      uSunDir: { value: new THREE.Vector3(1, 0, 0) },
+      uTime: { value: 0 },
+      uYearProgress: { value: 0.5 },
+      uSnowCoverage: { value: 0.85 },
+      uGloss: { value: 1 },
+    },
+    vertexShader: WATER_VERTEX_SHADER,
+    fragmentShader: WATER_FRAGMENT_SHADER,
+  }) as WaterShaderMaterial;
+}
+
 /** All custom shader pairs, for validation tooling. */
 export const GLOBE_SHADER_SOURCES = {
   earth: { vertex: EARTH_VERTEX_SHADER, fragment: EARTH_FRAGMENT_SHADER },
@@ -481,4 +603,5 @@ export const GLOBE_SHADER_SOURCES = {
   atmosphere: { vertex: ATMOSPHERE_VERTEX_SHADER, fragment: ATMOSPHERE_FRAGMENT_SHADER },
   moon: { vertex: MOON_VERTEX_SHADER, fragment: MOON_FRAGMENT_SHADER },
   stars: { vertex: STAR_VERTEX_SHADER, fragment: STAR_FRAGMENT_SHADER },
+  water: { vertex: WATER_VERTEX_SHADER, fragment: WATER_FRAGMENT_SHADER },
 } as const;

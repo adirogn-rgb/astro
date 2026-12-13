@@ -50,10 +50,14 @@ const EXPECT: Record<AnimalSpecies, { ids: number[]; minY: [number, number]; max
   sheep: { ids: [0, 1, 2, 3, 4, 5], minY: [-1e-4, 1e-4], maxY: [0.8, 1.0] },
   deer: { ids: [0, 1, 2, 3, 4, 5], minY: [-1e-4, 1e-4], maxY: [1.4, 1.75] },
   bird: { ids: [0, 2, 3], minY: [-0.1, -0.01], maxY: [0.02, 0.12], spanX: [1.0, 1.2] },
+  fish: { ids: [0, 2], minY: [-0.1, -0.02], maxY: [0.04, 0.12] },
+  whale: { ids: [0, 2], minY: [-0.4, -0.15], maxY: [0.2, 0.45], spanX: [1.0, 1.5] },
 };
+/** Triangle range per species: land/air ≥ 100, fish ~40–60, whale ~120–160. */
+const TRIS: Record<AnimalSpecies, [number, number]> = { sheep: [100, 400], deer: [100, 400], bird: [100, 400], fish: [40, 60], whale: [120, 160] };
 
 describe("buildAnimalModel (engine-assets)", () => {
-  for (const sp of ["sheep", "deer", "bird"] as const) {
+  for (const sp of ["sheep", "deer", "bird", "fish", "whale"] as const) {
     it(sp + ": valid, closed, outward, warm and within budget", async () => {
       const A = await loadAssets();
       const m = A.buildAnimalModel(sp);
@@ -72,7 +76,8 @@ describe("buildAnimalModel (engine-assets)", () => {
         const v = idx.getX(i);
         expect(Number.isInteger(v) && v >= 0 && v < pos.count).toBe(true);
       }
-      expect(m.triangleCount).toBeGreaterThanOrEqual(100);
+      expect(m.triangleCount).toBeGreaterThanOrEqual(TRIS[sp][0]);
+      expect(m.triangleCount).toBeLessThanOrEqual(TRIS[sp][1]);
       expect(m.triangleCount).toBeLessThanOrEqual(A.ANIMAL_TRIANGLE_BUDGET);
       // Flat normals agree with CCW winding; no degenerate faces.
       const nrm = g.getAttribute("normal");
@@ -130,6 +135,12 @@ describe("buildAnimalModel (engine-assets)", () => {
     expect(colorsOf("deer", 0).some((c) => c.r > c.g * 1.5 && c.r > c.b * 2)).toBe(true);
     expect(colorsOf("bird", 2).some((c) => lum(c.r, c.g, c.b) < 0.15)).toBe(true);
     expect(colorsOf("bird", 0).some((c) => c.r > 0.7 && c.b < 0.2)).toBe(true); // yellow beak
+    // Fish: silvery-blue back (blue > red) with a pale belly; whale: dark slate-blue back, pale belly.
+    expect(colorsOf("fish", 0).some((c) => c.b > c.r * 1.3 && lum(c.r, c.g, c.b) > 0.15)).toBe(true);
+    expect(colorsOf("fish", 0).some((c) => lum(c.r, c.g, c.b) > 0.7)).toBe(true);
+    expect(colorsOf("whale", 0).some((c) => c.b > c.r * 1.5 && lum(c.r, c.g, c.b) < 0.12)).toBe(true);
+    expect(colorsOf("whale", 0).some((c) => lum(c.r, c.g, c.b) > 0.4)).toBe(true);
+    expect(colorsOf("whale", 2).length).toBeGreaterThan(0); // tail fluke
     for (const sp of ANIMAL_SPECIES) { all[sp].geometry.dispose(); all[sp].material.dispose(); }
   });
 });
@@ -146,6 +157,11 @@ describe("AnimalMaterial", () => {
       if (sp === "bird") {
         expect(vs).toContain("transformed = astroAnimRotZ( transformed, astroWingA );");
         expect(vs).toContain("0.72");
+      } else if (sp === "fish") {
+        expect(vs).toContain("astroAnimRotY( transformed");
+        expect(vs).toContain("astroTailA");
+      } else if (sp === "whale") {
+        expect(vs).toContain("astroFlukeA");
       } else {
         expect(vs).toContain("astroLegA");
         expect(vs).toContain("astroHeadA");
@@ -182,6 +198,11 @@ describe("AnimalMaterial", () => {
     expect(o[3]).toBeLessThan(0.5);
     resolveAnimalAnim("sheep", undefined, Number.NaN, o);
     expect(o).toEqual([0, 0, 0, 0]);
+    resolveAnimalAnim("fish", "swimming", 1.5, o);
+    expect(o).toEqual([1.5, 1, 0, 0]);
+    resolveAnimalAnim("whale", undefined, 2, o);
+    expect(o[1]).toBe(1);
+    expect(o[3]).toBe(0);
   });
 });
 
@@ -197,7 +218,7 @@ describe("AnimalRenderer", () => {
     const A = await loadAssets();
     const r = A.createAnimalRenderer();
     expect(r.maxPerSpecies).toBe(128);
-    expect(r.group.children.length).toBe(3);
+    expect(r.group.children.length).toBe(5);
     for (const sp of ANIMAL_SPECIES) {
       const mesh = r.getMesh(sp);
       expect(mesh.isInstancedMesh).toBe(true);
@@ -269,6 +290,36 @@ describe("AnimalRenderer", () => {
     expect(sa[4 + 2]).toBe(0);
     expect(ba[3]).toBe(1); // flying bird: flapAmp
     expect(ba[0]).toBeCloseTo(0.9, 5);
+    r.dispose();
+  });
+
+  it("renders all 5 species (fish + whale keep their own y) in ≤ 5 draw calls", async () => {
+    const A = await loadAssets();
+    const r = A.createAnimalRenderer({ maxPerSpecies: 16 });
+    let queries = 0;
+    r.update([
+      ...herd(),
+      { species: "fish", x: 4, y: -0.35, z: 6, yaw: 0, phase: 1, state: "swimming" },
+      { species: "fish", x: 5, y: -0.4, z: 6, yaw: 0, phase: 2, state: "swimming" },
+      { species: "whale", x: 9, y: -0.3, z: 2, yaw: 1, phase: 0.5, state: "swimming", scale: 1.8 },
+    ], () => { queries++; return 7; });
+    expect(queries).toBe(3); // only sheep + deer
+    expect(r.drawCallCount).toBe(5);
+    expect(r.drawCallCount).toBeLessThanOrEqual(ANIMAL_MAX_DRAW_CALLS);
+    expect(ANIMAL_MAX_DRAW_CALLS).toBe(5);
+    expect(r.getCount("fish")).toBe(2);
+    expect(r.getCount("whale")).toBe(1);
+    const m = new THREE.Matrix4(), p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3();
+    r.getMesh("fish").getMatrixAt(0, m);
+    m.decompose(p, q, s);
+    expect(p.y).toBeCloseTo(-0.35, 5);
+    r.getMesh("whale").getMatrixAt(0, m);
+    m.decompose(p, q, s);
+    expect(p.y).toBeCloseTo(-0.3, 5);
+    expect(s.x).toBeCloseTo(1.8, 5);
+    for (const sp of ANIMAL_SPECIES) expect(r.getMesh(sp).material.type).toBe("MeshStandardMaterial");
+    const fishAnim = r.getMesh("fish").geometry.getAttribute(ANIMAL_ANIM_ATTRIBUTE) as THREE.InstancedBufferAttribute;
+    expect((fishAnim.array as Float32Array)[1]).toBe(1);
     r.dispose();
   });
 

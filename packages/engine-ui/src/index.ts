@@ -5,7 +5,7 @@ import type { SimClock } from "@astro/engine-core";
 
 export type {
   AstroHudCallbacks, AstroHudResources, AstroHudState, AstroHudStats, AstroHudUpdate,
-  ChronicleKind, ChronicleUiEntry, GodPowerUiId, HudCallbacks, HudEraId, HudSeason, HudSiteInfo, HudSnapshot, HudSpeed,
+  ChronicleKind, ChronicleUiEntry, GodPowerUiId, HudCallbacks, HudPowerId, HudEraId, HudSeason, HudSiteInfo, HudSnapshot, HudSpeed,
   HudViewMode,
 } from "./types.js";
 export { mountAstroHud, type AstroHudHandle, type AstroHudOptions } from "./hud.js";
@@ -23,6 +23,11 @@ export {
   canAfford, chronicleSignature, eraLabel, formatCompact, formatFaithCost, formatHudDate, formatInteger, formatSpeed,
   formatTimeOfDay, normalizeChronicle, normalizeSpeed,
 } from "./format.js";
+
+export {
+  CURRENT_VERSION, PATCH_NOTES, PATCH_NOTES_STORAGE_KEY, getLastSeenVersion, markVersionSeen, shortVersion, shouldShowPatchNotes,
+  type PatchNoteEntry,
+} from "./patchNotes.js";
 
 // ---- Milepæl 1 (beholdt for bakoverkompatibilitet) ----
 export interface HudModel {

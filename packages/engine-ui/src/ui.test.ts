@@ -4,6 +4,7 @@ import {
   eraLabel, formatCompact, formatFaithCost, formatHudDate, formatInteger, formatSpeed, formatTimeOfDay, mergeHudState,
   mountAstroHud, normalizeChronicle, normalizeSpeed, type ChronicleUiEntry, type GodPowerUiId,
   HUD_SEASONS, HUD_SEASON_LABEL_NB, SEASON_ICON, VIEW_MODE_ICON, nextSeason, seasonLabelNb, type HudSiteInfo,
+  CURRENT_VERSION, PATCH_NOTES, PATCH_NOTES_STORAGE_KEY, getLastSeenVersion, markVersionSeen, shortVersion, shouldShowPatchNotes,
 } from "./index.js";
 import { ASTRO_HUD_CSS, ASTRO_HUD_STYLE_ID } from "./styles.js";
 import { ASTRO_ICON_NAMES, ERA_ICON, POWER_ICON, RESOURCE_ICON, SPEED_ICON, astroIconSvg } from "./index.js";
@@ -74,16 +75,36 @@ class FakeDoc extends FakeEl {
   getElementById(id: string): FakeEl | null { return this.find((e) => e.id === id) ?? null; }
 }
 
-function setupDom(): { doc: FakeDoc; container: FakeEl } {
+/** Enkel `localStorage`-erstatning (Vitest kjører i «node»-miljø). */
+class FakeStorage {
+  private m = new Map<string, string>();
+  getItem(k: string): string | null { return this.m.get(k) ?? null; }
+  setItem(k: string, v: string): void { this.m.set(k, String(v)); }
+  removeItem(k: string): void { this.m.delete(k); }
+  clear(): void { this.m.clear(); }
+}
+const ORIGINAL_LS = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+function installStorage(initial: Record<string, string> = {}): FakeStorage {
+  const s = new FakeStorage();
+  for (const [k, v] of Object.entries(initial)) s.setItem(k, v);
+  Object.defineProperty(globalThis, "localStorage", { value: s, configurable: true, writable: true });
+  return s;
+}
+
+/** `seen: true` (standard) = oppdateringsloggen er allerede sett, så den forstyrrer ikke andre tester. */
+function setupDom(opts: { seen?: boolean } = {}): { doc: FakeDoc; container: FakeEl; storage: FakeStorage } {
+  const storage = installStorage(opts.seen === false ? {} : { [PATCH_NOTES_STORAGE_KEY]: CURRENT_VERSION });
   const doc = new FakeDoc();
   (globalThis as unknown as { document: unknown }).document = doc;
   const container = doc.createElement("div");
   doc.body.appendChild(container);
-  return { doc, container };
+  return { doc, container, storage };
 }
 
 afterEach(() => {
   delete (globalThis as unknown as { document?: unknown }).document;
+  if (ORIGINAL_LS) Object.defineProperty(globalThis, "localStorage", ORIGINAL_LS);
+  else delete (globalThis as unknown as { localStorage?: unknown }).localStorage;
   vi.useRealTimers();
 });
 
@@ -119,7 +140,10 @@ describe("formatering (nb-NO)", () => {
     expect(eraLabel("medieval")).toBe("Middelalder");
     expect(eraLabel("modern")).toBe("Moderne");
     expect(eraLabel(null)).toBe("Automatisk");
-    expect(GOD_POWER_IDS).toEqual(["pointer", "spawn_humans", "bless", "rain", "raise_land", "lower_land"]);
+    expect(GOD_POWER_IDS).toEqual(["pointer", "spawn_humans", "bless", "rain", "raise_land", "lower_land", "meteor"]);
+    expect(GOD_POWER_LABEL_NB.meteor).toBe("Meteor");
+    expect(DEFAULT_POWER_COSTS.meteor).toBe(18);
+    expect(formatFaithCost(DEFAULT_POWER_COSTS.meteor)).toBe("18 tro");
     expect(GOD_POWER_LABEL_NB.raise_land).toBe("Hev land");
     expect(formatFaithCost(0)).toBe("Gratis");
     expect(formatFaithCost(15)).toBe("15 tro");
@@ -375,7 +399,7 @@ describe("layout-fikser før publisering", () => {
     const { container } = setupDom();
     const hud = mount(container);
     const root = hud.element as unknown as FakeEl;
-    const shorts: Record<string, string> = { pointer: "Peiker", spawn_humans: "Folk", bless: "Velsign", rain: "Regn", raise_land: "Hev", lower_land: "Senk" };
+    const shorts: Record<string, string> = { pointer: "Peiker", spawn_humans: "Folk", bless: "Velsign", rain: "Regn", raise_land: "Hev", lower_land: "Senk", meteor: "Meteor" };
     for (const id of GOD_POWER_IDS) {
       const b = attr(root, "data-power", id) as FakeEl;
       expect(b.byClass("astro-ui-power-label-full")[0]?.textContent).toBe(GOD_POWER_LABEL_NB[id]);
@@ -703,6 +727,236 @@ describe("createAstroAudio", () => {
     expect(power).toHaveBeenCalledWith("bless");
     hud.update({ muted: true });
     expect(audio.isMuted()).toBe(true);
+    hud.unmount();
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe("patchNotes.ts", () => {
+  it("har versjonsdata og norsk innhold for 0.5.0, 0.4.0 og 0.3.0", () => {
+    expect(CURRENT_VERSION).toBe("0.5.0");
+    expect(PATCH_NOTES_STORAGE_KEY).toBe("astro_last_seen_version");
+    expect(PATCH_NOTES.map((e) => e.version)).toEqual(["0.5.0", "0.4.0", "0.3.0"]);
+    for (const e of PATCH_NOTES) {
+      expect(e.titleNb.length).toBeGreaterThan(3);
+      expect(e.highlightsNb.length).toBeGreaterThanOrEqual(3);
+    }
+    expect(PATCH_NOTES[0]?.highlightsNb.join(" ")).toContain("Meteor");
+    expect(PATCH_NOTES[1]?.highlightsNb.join(" ")).toMatch(/Klode og Overflate/);
+    expect(shortVersion("0.5.0")).toBe("0.5");
+  });
+
+  it("localStorage-hjelperne lagrer og leser siste sette versjon", () => {
+    installStorage();
+    expect(getLastSeenVersion()).toBeNull();
+    expect(shouldShowPatchNotes()).toBe(true);
+    markVersionSeen();
+    expect(getLastSeenVersion()).toBe("0.5.0");
+    expect(shouldShowPatchNotes()).toBe(false);
+    expect(shouldShowPatchNotes("0.6.0")).toBe(true);
+    markVersionSeen("0.4.0");
+    expect(getLastSeenVersion()).toBe("0.4.0");
+    expect(shouldShowPatchNotes()).toBe(true);
+  });
+
+  it("tåler manglende og kastende localStorage (SSR, privatmodus)", () => {
+    delete (globalThis as unknown as { localStorage?: unknown }).localStorage;
+    expect(getLastSeenVersion()).toBeNull();
+    expect(() => markVersionSeen()).not.toThrow();
+    expect(shouldShowPatchNotes()).toBe(true);
+    const throwing = { getItem() { throw new Error("nei"); }, setItem() { throw new Error("nei"); } };
+    Object.defineProperty(globalThis, "localStorage", { value: throwing, configurable: true, writable: true });
+    expect(getLastSeenVersion()).toBeNull();
+    expect(() => markVersionSeen()).not.toThrow();
+    expect(shouldShowPatchNotes()).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe("«Hva er nytt»-modal", () => {
+  const overlayOf = (hud: { element: unknown }): FakeEl => (hud.element as FakeEl).byClass("astro-ui-news")[0] as FakeEl;
+  const playBtn = (hud: { element: unknown }): FakeEl => (hud.element as FakeEl).byClass("astro-ui-news-play")[0] as FakeEl;
+
+  it("åpnes automatisk første gang, med dialog-roller og norsk innhold", () => {
+    const { container, storage } = setupDom({ seen: false });
+    const hud = mount(container);
+    const root = hud.element as unknown as FakeEl;
+    expect(hud.isPatchNotesOpen()).toBe(true);
+    expect(overlayOf(hud).hidden).toBe(false);
+    const card = root.byClass("astro-ui-news-card")[0] as FakeEl;
+    expect(card.getAttribute("role")).toBe("dialog");
+    expect(card.getAttribute("aria-modal")).toBe("true");
+    const titleId = card.getAttribute("aria-labelledby") as string;
+    const title = root.find((e) => e.id === titleId) as FakeEl;
+    expect(title.textContent).toBe("Hva er nytt i Astro v0.5");
+    expect(root.byClass("astro-ui-news-version")[0]?.textContent).toBe("v0.5.0");
+    expect(root.byClass("astro-ui-news-entry")).toHaveLength(3);
+    expect(playBtn(hud).textContent).toBe("Spill videre");
+    expect(card.textContent).toContain("Meteor");
+    expect(storage.getItem(PATCH_NOTES_STORAGE_KEY)).toBeNull(); // lagres først når den lukkes
+    hud.unmount();
+  });
+
+  it("«Spill videre» lagrer 0.5.0 og skjuler modalen; neste montering åpner den ikke", () => {
+    const { container, storage } = setupDom({ seen: false });
+    const first = mount(container);
+    playBtn(first).click();
+    expect(first.isPatchNotesOpen()).toBe(false);
+    expect(overlayOf(first).hidden).toBe(true);
+    expect(storage.getItem("astro_last_seen_version")).toBe("0.5.0");
+    first.unmount();
+    const second = mount(container);
+    expect(second.isPatchNotesOpen()).toBe(false);
+    expect(overlayOf(second).hidden).toBe(true);
+    second.unmount();
+  });
+
+  it("lukk-knappen og klikk på bakgrunnen lukker og husker versjonen; klikk inni kortet gjør det ikke", () => {
+    const { container, storage } = setupDom({ seen: false });
+    const hud = mount(container);
+    const root = hud.element as unknown as FakeEl;
+    const overlay = overlayOf(hud);
+    overlay.dispatch("click"); // target === overlay
+    expect(hud.isPatchNotesOpen()).toBe(false);
+    expect(storage.getItem(PATCH_NOTES_STORAGE_KEY)).toBe("0.5.0");
+    storage.clear();
+    hud.openPatchNotes();
+    const card = root.byClass("astro-ui-news-card")[0] as FakeEl;
+    for (const fn of overlay.listeners.get("click") ?? []) fn({ type: "click", target: card });
+    expect(hud.isPatchNotesOpen()).toBe(true);
+    root.byClass("astro-ui-news-close")[0]?.click();
+    expect(hud.isPatchNotesOpen()).toBe(false);
+    expect(storage.getItem(PATCH_NOTES_STORAGE_KEY)).toBe("0.5.0");
+    hud.unmount();
+  });
+
+  it("disableAutoPatchNotes: true hindrer auto-åpning", () => {
+    const { container, storage } = setupDom({ seen: false });
+    const hud = mount(container, {}, { disableAutoPatchNotes: true });
+    expect(hud.isPatchNotesOpen()).toBe(false);
+    expect(overlayOf(hud).hidden).toBe(true);
+    expect(storage.getItem(PATCH_NOTES_STORAGE_KEY)).toBeNull();
+    hud.openPatchNotes();
+    expect(hud.isPatchNotesOpen()).toBe(true);
+    hud.closePatchNotes();
+    expect(hud.isPatchNotesOpen()).toBe(false);
+    hud.unmount();
+  });
+
+  it("«Hva er nytt»-knappen i menyen lukker menyen og åpner modalen på nytt; Escape lukker den", () => {
+    const { container, doc } = setupDom();
+    const hud = mount(container);
+    const root = hud.element as unknown as FakeEl;
+    expect(hud.isPatchNotesOpen()).toBe(false);
+    hud.setMenuOpen(true);
+    const news = root.byClass("astro-ui-news-btn")[0] as FakeEl;
+    expect(news.textContent).toContain("Hva er nytt");
+    expect(news.textContent).toContain("v0.5");
+    expect(news.find((e) => (e as unknown as { innerHTML?: string }).innerHTML?.includes('data-icon="sparkles"') === true)).toBeDefined();
+    news.click();
+    expect(hud.isMenuOpen()).toBe(false);
+    expect(hud.isPatchNotesOpen()).toBe(true);
+    doc.dispatch("keydown", { key: "Escape" });
+    expect(hud.isPatchNotesOpen()).toBe(false);
+    hud.unmount();
+  });
+
+  it("Escape lukker modalen før menyen og krøniken", () => {
+    const { container, doc } = setupDom({ seen: false });
+    const hud = mount(container);
+    hud.setMenuOpen(true);
+    doc.dispatch("keydown", { key: "Escape" });
+    expect(hud.isPatchNotesOpen()).toBe(false);
+    expect(hud.isMenuOpen()).toBe(true);
+    doc.dispatch("keydown", { key: "Escape" });
+    expect(hud.isMenuOpen()).toBe(false);
+    hud.unmount();
+  });
+
+  it("CSS: dekkende backdrop med pekerhendelser, scrollbart innhold, gull-primærknapp ≥ 48 px", () => {
+    const rule = (sel: string): string => {
+      const i = ASTRO_HUD_CSS.indexOf(sel + " {");
+      return ASTRO_HUD_CSS.slice(i, ASTRO_HUD_CSS.indexOf("}", i));
+    };
+    expect(rule(".astro-ui-news")).toContain("inset: 0");
+    expect(rule(".astro-ui-news")).toContain("pointer-events: auto");
+    expect(rule(".astro-ui-news")).toContain("backdrop-filter: blur(5px)");
+    expect(rule(".astro-ui-news-body")).toContain("overflow-y: auto");
+    expect(rule(".astro-ui-news-card")).toContain("max-height: 100%");
+    expect(rule(".astro-ui .astro-ui-news-play")).toContain("min-height: 48px");
+    expect(rule(".astro-ui .astro-ui-news-play")).toContain("var(--aui-gold)");
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe("Meteor-gudekraft", () => {
+  it("har et skarpt strekikon i samme stil som resten av settet", () => {
+    expect(POWER_ICON.meteor).toBe("meteor");
+    expect(ASTRO_ICON_NAMES).toContain("meteor");
+    expect(ASTRO_ICON_NAMES).toContain("sparkles");
+    for (const name of ["meteor", "sparkles"] as const) {
+      const svg = astroIconSvg(name);
+      expect(svg).toContain('viewBox="0 0 24 24"');
+      expect(svg).toContain('fill="none"');
+      expect(svg).toContain('stroke="currentColor"');
+      expect(svg).toContain('stroke-width="1.7"');
+      expect(svg).toContain('stroke-linecap="round"');
+      expect(svg).toContain('stroke-linejoin="round"');
+      expect(svg).toContain('aria-hidden="true"');
+    }
+  });
+
+  it("finnes i docken med 18 tro, riktig ikon og tilgjengelig navn", () => {
+    const { container } = setupDom();
+    const hud = mount(container, {}, { initialState: { resources: { faith: 30 } } });
+    const root = hud.element as unknown as FakeEl;
+    const b = attr(root, "data-power", "meteor") as FakeEl;
+    expect(b).toBeDefined();
+    expect(b.byClass("astro-ui-power-cost")[0]?.textContent).toBe("18 tro");
+    expect(b.getAttribute("aria-label")).toContain("Meteor");
+    expect(b.getAttribute("aria-label")).toContain("18 tro");
+    expect((b.byClass("astro-ui-power-icon")[0] as unknown as { innerHTML: string }).innerHTML).toContain('data-icon="meteor"');
+    expect(root.byClass("astro-ui-power")).toHaveLength(7);
+    expect(b.classList.contains("is-unaffordable")).toBe(false);
+    hud.update({ resources: { faith: 10 } });
+    expect(b.classList.contains("is-unaffordable")).toBe(true);
+    hud.unmount();
+  });
+
+  it("klikk velger «meteor» og kaller onSelectPower og onPowerSelect", () => {
+    const { container } = setupDom();
+    const onSelectPower = vi.fn();
+    const onPowerSelect = vi.fn();
+    const hud = mount(container, { onSelectPower, onPowerSelect });
+    const root = hud.element as unknown as FakeEl;
+    (attr(root, "data-power", "meteor") as FakeEl).click();
+    expect(onSelectPower).toHaveBeenCalledWith("meteor");
+    expect(onPowerSelect).toHaveBeenCalledWith("meteor");
+    expect(hud.getState().activePower).toBe("meteor");
+    expect(attr(root, "data-power", "meteor")?.getAttribute("aria-pressed")).toBe("true");
+    expect(attr(root, "data-power", "pointer")?.getAttribute("aria-pressed")).toBe("false");
+    hud.unmount();
+  });
+
+  it("alle 7 kreftene har nowrap, korte mobiletiketter og ≥ 44 px bredde på 390 px", () => {
+    const { container } = setupDom();
+    const hud = mount(container);
+    const root = hud.element as unknown as FakeEl;
+    const shorts = ["Peiker", "Folk", "Velsign", "Regn", "Hev", "Senk", "Meteor"];
+    expect(root.byClass("astro-ui-power-label-short").map((e) => e.textContent)).toEqual(shorts);
+    const labelRule = ASTRO_HUD_CSS.slice(ASTRO_HUD_CSS.indexOf(".astro-ui-power-label {"));
+    expect(labelRule.slice(0, labelRule.indexOf("}"))).toContain("white-space: nowrap");
+    const costRule = ASTRO_HUD_CSS.slice(ASTRO_HUD_CSS.indexOf("\n.astro-ui-power-cost {"));
+    expect(costRule.slice(0, costRule.indexOf("}"))).toContain("white-space: nowrap");
+    const mobile = ASTRO_HUD_CSS.slice(ASTRO_HUD_CSS.indexOf("@media (max-width: 479px) {\n  .astro-ui-power-label-full"));
+    const block = mobile.slice(0, mobile.indexOf("\n}\n"));
+    expect(block).toContain(".astro-ui .astro-ui-power { min-width: 44px;");
+    expect(block).toMatch(/\.astro-ui-power-label \{ font-size: 10px;/);
+    expect(block).toContain("padding: 6px 1px 5px");
+    // 390 px: (390 − 2×10 safe − 2×4 padding − 6×2 gap) / 7 ≈ 50 px per knapp, over 44 px-minimum.
+    expect((390 - 20 - 8 - 12) / 7).toBeGreaterThanOrEqual(44);
+    expect((360 - 20 - 8 - 12) / 7).toBeGreaterThanOrEqual(44);
+    expect(ASTRO_HUD_CSS).toContain('.astro-ui-power[data-power="meteor"].is-active');
     hud.unmount();
   });
 });

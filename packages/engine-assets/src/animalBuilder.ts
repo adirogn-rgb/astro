@@ -1,11 +1,13 @@
 /**
- * Charming low-poly 3D animals for instanced rendering (sheep, deer, bird).
+ * Charming low-poly 3D animals for instanced rendering (sheep, deer, bird, fish, whale).
  * Each model is a set of closed faceted lofts (CCW outward winding, flat
  * normals) with warm linear vertex colours and a per-vertex aPartId consumed by
  * AnimalMaterial's shader animation (legs, head/neck, wings). Models face +Z.
  *  - sheep: ~0.9 m, feet at y = 0; fluffy cream wool body, dark legs, droopy ears.
  *  - deer:  ~1.5 m incl. antlers, feet at y = 0; red-brown with pale belly, white tail.
  *  - bird:  gull centred at y = 0, ~1.1 m wingspan, yellow beak, slate wing tips.
+ *  - fish:  silvery-blue fjord fish centred at y = 0, ~0.5 m, forked tail (aPartId 2).
+ *  - whale: dark slate-blue Nordic whale centred at y = 0, ~2.6 m, pale belly, flippers, fluke (aPartId 2).
  * Owner: Astro 3D & Modeller.
  */
 import * as THREE from "three";
@@ -25,6 +27,8 @@ export const ANIMAL_DEFAULT_COLORS = {
   sheep: { wool: hex("#f2e8d2"), woolShade: hex("#e4d6b8"), face: hex("#5c504a"), ear: hex("#6a5a52"), leg: hex("#5c4636"), hoof: hex("#5a463c") },
   deer: { coat: hex("#a8582c"), belly: hex("#d9b48a"), leg: hex("#8a4c2a"), hoof: hex("#5e4232"), muzzle: hex("#6e4a36"), tail: hex("#f4eee2"), antler: hex("#dcc6a0") },
   bird: { body: hex("#f4f4f2"), wing: hex("#c4ccd4"), tip: hex("#4a5662"), beak: hex("#f0b828"), tail: hex("#dfe3e8") },
+  fish: { back: hex("#5f86a8"), belly: hex("#dfe8ee"), head: hex("#7a9cb8"), tail: hex("#4f7699") },
+  whale: { back: hex("#3e5468"), belly: hex("#b9c6d0"), fin: hex("#34485c"), fluke: hex("#3a5064") },
 } as const;
 
 export interface AnimalModelOptions {
@@ -245,7 +249,52 @@ function buildBird(t: AnimalTris): void {
   }
 }
 
-const BUILDERS: Record<AnimalSpecies, (t: AnimalTris) => void> = { sheep: buildSheep, deer: buildDeer, bird: buildBird };
+function buildFish(t: AnimalTris): void {
+  const C = ANIMAL_DEFAULT_COLORS.fish, P = ANIMAL_PART_IDS;
+  // Streamlined 5-sided body (silver-blue back, pale belly), nose toward +Z. 46 tris.
+  t.loft("body", P.body, [
+    { c: [0, 0, -0.1], r1: 0.018, r2: 0.03 },
+    { c: [0, 0.004, 0.0], r1: 0.042, r2: 0.07 },
+    { c: [0, 0.006, 0.1], r1: 0.05, r2: 0.082 },
+    { c: [0, 0.004, 0.18], r1: 0.038, r2: 0.058 },
+    { c: [0, 0, 0.25], r1: 0.012, r2: 0.016 },
+  ], [C.back, C.back, C.head, C.head], 5, { phase: Math.PI / 2, belly: C.belly });
+  // Forked tail fin (aPartId 2, beats side to side about rig.backLegZ). 8 tris.
+  t.loft("tail", P.tail, [
+    { c: [0, 0, -0.09], r1: 0.008, r2: 0.02 },
+    { c: [0, 0, -0.24], r1: 0.012, r2: 0.09 },
+  ], [C.tail], 3, { phase: Math.PI / 2 });
+}
+
+function buildWhale(t: AnimalTris): void {
+  const C = ANIMAL_DEFAULT_COLORS.whale, P = ANIMAL_PART_IDS;
+  // Chunky 8-sided body: rounded head, high back, tapering tail stock. 108 tris.
+  t.loft("body", P.body, [
+    { c: [0, 0.02, -1.15], r1: 0.07, r2: 0.06 },
+    { c: [0, 0.04, -0.85], r1: 0.16, r2: 0.15 },
+    { c: [0, 0.05, -0.4], r1: 0.3, r2: 0.29 },
+    { c: [0, 0.04, 0.1], r1: 0.36, r2: 0.34 },
+    { c: [0, 0.02, 0.6], r1: 0.33, r2: 0.3 },
+    { c: [0, 0.0, 1.0], r1: 0.22, r2: 0.2 },
+    { c: [0, -0.02, 1.25], r1: 0.08, r2: 0.07 },
+  ], [C.back], 8, { phase: Math.PI / 8, belly: C.belly });
+  // Pectoral flippers angled down and back. 16 tris.
+  for (const s of [-1, 1]) {
+    t.loft(s < 0 ? "flipperL" : "flipperR", P.body, [
+      { c: mirror(s, [0.26, -0.12, 0.55]), r1: 0.09, r2: 0.03 },
+      { c: mirror(s, [0.62, -0.26, 0.3]), r1: 0.035, r2: 0.012 },
+    ], [C.fin], 3);
+  }
+  // Tail fluke: two flat lobes (aPartId 2, strokes up/down about rig.backLegZ). 24 tris.
+  for (const s of [-1, 1]) {
+    t.loft(s < 0 ? "flukeL" : "flukeR", P.tail, [
+      { c: mirror(s, [0.02, 0.02, -1.12]), r1: 0.12, r2: 0.035 },
+      { c: mirror(s, [0.5, 0.04, -1.38]), r1: 0.06, r2: 0.012 },
+    ], [C.fluke], 4);
+  }
+}
+
+const BUILDERS: Record<AnimalSpecies, (t: AnimalTris) => void> = { sheep: buildSheep, deer: buildDeer, bird: buildBird, fish: buildFish, whale: buildWhale };
 
 /** Build one merged animal geometry (indexed, flat normals, position/normal/color/aPartId) + material. */
 export function buildAnimalModel(species: AnimalSpecies, options: AnimalModelOptions = {}): BuiltAnimalModel {
@@ -268,7 +317,7 @@ export function buildAnimalModel(species: AnimalSpecies, options: AnimalModelOpt
   return { species, geometry, material, triangleCount: t.triangles, parts: t.parts };
 }
 
-/** All three animal models keyed by species. */
+/** All five animal models keyed by species. */
 export function buildAllAnimalModels(options: { readonly materialOptions?: AnimalMaterialOptions } = {}): Record<AnimalSpecies, BuiltAnimalModel> {
   const o: AnimalModelOptions = options.materialOptions ? { materialOptions: options.materialOptions } : {};
   const out = {} as Record<AnimalSpecies, BuiltAnimalModel>;
@@ -276,7 +325,7 @@ export function buildAllAnimalModels(options: { readonly materialOptions?: Anima
   return out;
 }
 
-/** Convenience: an AnimalRenderer (max 3 draw calls, 0 idle) wired to all three built models. */
+/** Convenience: an AnimalRenderer (max 5 draw calls, 0 idle) wired to all five built models. */
 export function createAnimalRenderer(options: Omit<AnimalRendererOptions, "models"> & { readonly materialOptions?: AnimalMaterialOptions } = {}): AnimalRenderer {
   const { materialOptions, ...rest } = options;
   return new AnimalRenderer({ ...rest, models: buildAllAnimalModels(materialOptions ? { materialOptions } : {}) });

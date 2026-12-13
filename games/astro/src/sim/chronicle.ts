@@ -67,6 +67,37 @@ export const TEXT = {
     modern: "Landsbyen trer inn i Moderne tid! Lyset fra lyktene sprer seg langs nye, brede gater.",
     stone: "Landsbyen vender tilbake til Steinalderens enkle liv.",
   },
+  meteor: [
+    "En brennende meteor slo ned med drønn og sjokkbølge — ny malm avdekket!",
+    "Himmelen flenges av en ildkule — meteoren får bakken til å skjelve, og i krateret glitrer fersk stein.",
+    "Med et brak av ild og røyk faller en meteor fra stjernene og etterlater et rykende krater.",
+  ],
+  nugget: {
+    bonde: (n: string, autumn: boolean): string[] => autumn
+      ? ["Nugget-bonden " + n + " fylte kornlageret etter en god høst.", "Nugget-bonden " + n + " bar inn de siste kornbåndene før frosten."]
+      : ["Nugget-bonden " + n + " pløyde en ny åker ved elva.", "Nugget-bonden " + n + " sådde korn og ba en stille bønn om regn."],
+    bygger: (n: string): string[] => [
+      "Nugget-byggeren " + n + " reiste et nytt langhus!",
+      "Nugget-byggeren " + n + " la nytt tak på kornboden før regnet kom.",
+      "Nugget-byggeren " + n + " murte en solid grunnmur av stein.",
+    ],
+    samler: (n: string): string[] => [
+      "Nugget-samleren " + n + " kom hjem med favnen full av ved fra skogkanten.",
+      "Nugget-samleren " + n + " fant en stor flekk med bær og delte med alle.",
+    ],
+    utforsker: (n: string): string[] => [
+      "Nugget-utforskeren " + n + " fant en ny sti langs fjorden.",
+      "Nugget-utforskeren " + n + " krysset brua i morgentåka og så havet åpne seg.",
+    ],
+    born: (n: string): string[] => [
+      "Lille " + n + " ser dagens lys – landsbyen har fått en ny Nugget!",
+      "En ny Nugget er født: " + n + " ble tatt imot med sang rundt bålet.",
+    ],
+    meteorEscape: (n: string): string[] => [
+      "Nugget " + n + " kastet seg unna da meteoren slo ned – skremt, men helt uskadd.",
+      "Nugget " + n + " løp av sted med hjertet i halsen, og slapp unna uten en skramme.",
+    ],
+  },
   seasons: {
     spring: [
       "Våren har kommet — snøen smelter i fjordene.",

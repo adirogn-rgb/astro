@@ -1,13 +1,16 @@
 /**
- * Stylised low-poly human 2.0 (~1.75 m, feet at y = 0, facing +Z) for instanced
- * rendering. Closed faceted lofts (legs, tunic + belt, arms, head, hair hood,
- * backpack) with linear vertex colours and two per-vertex attributes:
+ * Universim-inspired "Nugget" humans (~1.75 m, feet at y = 0, facing +Z) for instanced
+ * rendering: big round head, chubby round tunic with a belly sash, short stubby legs and
+ * arms, a hair rim + hat dome, a small backpack and an axe in the right hand. Closed faceted
+ * lofts with linear vertex colours and per-vertex attributes:
  *  - aTintMask: tunic/sleeves are neutral white with mask 1 so
  *    InstancedMesh.setColorAt recolours ONLY clothing;
- *  - aPartId: 0 body, 1 head/hair, 2/3 left/right leg, 4/5 left/right arm,
- *    consumed by HumanMaterial's shader limb animation. Legs hang from the hip
- *    pivot (HUMAN_HIP_Y) and arms from the shoulder pivot (HUMAN_SHOULDER_Y) so
- *    rotations about X stay seamless. 288 triangles.
+ *  - aPartId: 0 body, 1 head, 2/3 left/right leg, 4/5 left/right arm, 6 headwear (hair rim + hat),
+ *    7 backpack, 8 hand tool, consumed by HumanMaterial's shader animation (legs swing about the hip,
+ *    arms + tool about the shoulder, head + headwear nod about the neck, pack sways, idle belly breath);
+ *  - aDnaRole: 0 fixed colour, else role + shade * 0.99 (1 skin, 2 hair, 3 hat, 4 gear tone) so the
+ *    Livs-DNA of HumanRenderer recolours skin / hair / hat / pack per person in the same single draw call.
+ * 376 triangles in ONE merged BufferGeometry (budget HUMAN_TRIANGLE_BUDGET = 380).
  * Owner: Astro 3D & Modeller.
  */
 import * as THREE from "three";
@@ -22,14 +25,21 @@ export { HUMAN_HIP_Y, HUMAN_WAIST_Y, HUMAN_SHOULDER_Y, HUMAN_NECK_Y, HUMAN_PART_
 
 export const HUMAN_MODEL_HEIGHT = 1.75;
 /** Hard triangle budget for the human model (mobile instancing). */
-export const HUMAN_TRIANGLE_BUDGET = 320;
+export const HUMAN_TRIANGLE_BUDGET = 380;
 /** Luminance floor for every untinted vertex colour (no coal-black parts). */
 export const HUMAN_LUMINANCE_FLOOR = 0.05;
 
-/** Default linear colours (authored in sRGB, converted once). */
-export const HUMAN_DEFAULT_COLORS: Readonly<{ skin: LinearRgb; hair: LinearRgb; trousers: LinearRgb; boots: LinearRgb; belt: LinearRgb; pack: LinearRgb }> = {
+/** Per-vertex colour-role attribute (mirrors HUMAN_ROLE_ATTRIBUTE in engine-render's humanMaterial). */
+export const HUMAN_ROLE_ATTRIBUTE_NAME = "aDnaRole";
+/** Colour roles recoloured by the Livs-DNA (mirrors HUMAN_COLOR_ROLES). */
+export const HUMAN_COLOR_ROLE_IDS = { fixed: 0, skin: 1, hair: 2, hat: 3, gear: 4 } as const;
+const ROLE_SHADE_SCALE = 0.99;
+
+/** Default linear colours (authored in sRGB, converted once). Used when no Livs-DNA is uploaded. */
+export const HUMAN_DEFAULT_COLORS: Readonly<{ skin: LinearRgb; hair: LinearRgb; hat: LinearRgb; trousers: LinearRgb; boots: LinearRgb; belt: LinearRgb; pack: LinearRgb }> = {
   skin: materials.srgbHexToLinear("#eab38a"),
   hair: materials.srgbHexToLinear("#8a5530"),
+  hat: materials.srgbHexToLinear("#7a5a3a"),
   trousers: materials.srgbHexToLinear("#6f5a46"),
   boots: materials.srgbHexToLinear("#634635"),
   belt: materials.srgbHexToLinear("#6b4426"),
@@ -41,6 +51,8 @@ export interface HumanModelOptions {
   readonly height?: number;
   readonly skin?: LinearRgb;
   readonly hair?: LinearRgb;
+  /** Hat dome colour (fallback when no Livs-DNA is uploaded). */
+  readonly hat?: LinearRgb;
   readonly trousers?: LinearRgb;
   readonly boots?: LinearRgb;
   readonly belt?: LinearRgb;
@@ -73,14 +85,19 @@ interface Ring {
   readonly y: number;
   readonly rx: number;
   readonly rz: number;
+  readonly dx?: number;
   readonly dz?: number;
   /** y offset at the front (+Z) side; ring stays planar. */
   readonly tilt?: number;
 }
 
 interface Band {
+  /** Authored linear colour (shade already multiplied in); used as is when no DNA is uploaded. */
   readonly color: LinearRgb;
   readonly tint: number;
+  /** Livs-DNA colour role (0 = fixed) and shade multiplier applied to the DNA colour. */
+  readonly role: number;
+  readonly shade: number;
 }
 
 interface LoftPlacement {
@@ -98,17 +115,20 @@ class TriBuilder {
   readonly col: number[] = [];
   readonly tint: number[] = [];
   readonly part: number[] = [];
+  readonly role: number[] = [];
   readonly parts: HumanModelPart[] = [];
   private partId = 0;
   get triangles(): number {
     return this.pos.length / 9;
   }
   tri(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, band: Band): void {
+    const role = band.role > 0 ? band.role + Math.min(1, Math.max(0, band.shade)) * ROLE_SHADE_SCALE : 0;
     for (const v of [a, b, c]) {
       this.pos.push(v.x, v.y, v.z);
       this.col.push(band.color[0], band.color[1], band.color[2]);
       this.tint.push(band.tint);
       this.part.push(this.partId);
+      this.role.push(role);
     }
   }
   /** Closed faceted loft: side bands + flat bottom/top caps, CCW outward winding. */
@@ -123,7 +143,7 @@ class TriBuilder {
       for (let k = 0; k < sides; k++) {
         const a = phase + (k / sides) * Math.PI * 2;
         const ca = Math.cos(a), sa = Math.sin(a);
-        const x = cx + ca * r.rx;
+        const x = cx + (r.dx ?? 0) + ca * r.rx;
         const y = r.y + (r.tilt ?? 0) * sa;
         const z = cz + (r.dz ?? 0) + sa * r.rz;
         const dx = x - px, dy = y - py;
@@ -151,75 +171,98 @@ class TriBuilder {
 }
 
 const grey = (k: number): LinearRgb => [k, k, k];
+const scaled = (c: LinearRgb, k: number): LinearRgb => [c[0] * k, c[1] * k, c[2] * k];
 
 /**
- * Build the merged human geometry (one BufferGeometry, indexed, flat normals,
- * attributes position/normal/color/aTintMask/aPartId) + shared HumanMaterial.
+ * Build the merged Nugget geometry (one BufferGeometry, indexed, flat normals,
+ * attributes position/normal/color/aTintMask/aPartId/aDnaRole) + shared HumanMaterial.
  */
 export function buildHumanModel(options: HumanModelOptions = {}): BuiltHumanModel {
-  const skin: Band = { color: options.skin ?? HUMAN_DEFAULT_COLORS.skin, tint: 0 };
-  const hair: Band = { color: options.hair ?? HUMAN_DEFAULT_COLORS.hair, tint: 0 };
-  const trousers: Band = { color: options.trousers ?? HUMAN_DEFAULT_COLORS.trousers, tint: 0 };
-  const boots: Band = { color: options.boots ?? HUMAN_DEFAULT_COLORS.boots, tint: 0 };
-  const belt: Band = { color: options.belt ?? HUMAN_DEFAULT_COLORS.belt, tint: 0 };
-  const pack: Band = { color: options.pack ?? HUMAN_DEFAULT_COLORS.pack, tint: 0 };
-  const packFlap: Band = { color: options.belt ?? HUMAN_DEFAULT_COLORS.belt, tint: 0 };
-  const tunic: Band = { color: grey(1), tint: 1 };
-  const sleeve: Band = { color: grey(0.93), tint: 1 };
-  const collar: Band = { color: grey(0.8), tint: 1 };
+  const R = HUMAN_COLOR_ROLE_IDS;
+  const skinC = options.skin ?? HUMAN_DEFAULT_COLORS.skin;
+  const hairC = options.hair ?? HUMAN_DEFAULT_COLORS.hair;
+  const hatC = options.hat ?? HUMAN_DEFAULT_COLORS.hat;
+  const packC = options.pack ?? HUMAN_DEFAULT_COLORS.pack;
+  const beltC = options.belt ?? HUMAN_DEFAULT_COLORS.belt;
+  const skin: Band = { color: skinC, tint: 0, role: R.skin, shade: 1 };
+  const neck: Band = { color: scaled(skinC, 0.85), tint: 0, role: R.skin, shade: 0.85 };
+  const hair: Band = { color: hairC, tint: 0, role: R.hair, shade: 1 };
+  const hat: Band = { color: hatC, tint: 0, role: R.hat, shade: 1 };
+  const trousers: Band = { color: options.trousers ?? HUMAN_DEFAULT_COLORS.trousers, tint: 0, role: R.fixed, shade: 1 };
+  const boots: Band = { color: options.boots ?? HUMAN_DEFAULT_COLORS.boots, tint: 0, role: R.fixed, shade: 1 };
+  const belt: Band = { color: beltC, tint: 0, role: R.fixed, shade: 1 };
+  const pack: Band = { color: packC, tint: 0, role: R.gear, shade: 1 };
+  const packFlap: Band = { color: scaled(packC, 0.78), tint: 0, role: R.gear, shade: 1 };
+  const wood: Band = { color: materials.srgbHexToLinear("#7a5230"), tint: 0, role: R.gear, shade: 1 };
+  const blade: Band = { color: materials.srgbHexToLinear("#a2a29a"), tint: 0, role: R.fixed, shade: 1 };
+  const tunic: Band = { color: grey(1), tint: 1, role: R.fixed, shade: 1 };
+  const sleeve: Band = { color: grey(0.93), tint: 1, role: R.fixed, shade: 1 };
+  const collar: Band = { color: grey(0.8), tint: 1, role: R.fixed, shade: 1 };
   const P = HUMAN_PART_IDS;
 
   const b = new TriBuilder();
-  // Legs: boot (toe pushed forward) + trousers up to the hip pivot, 6 facets.
+  // Stubby legs: boot (toe pushed forward) + trousers up to the hip pivot, 5 facets.
   for (const side of [-1, 1]) {
     b.loft(side < 0 ? "legL" : "legR", side < 0 ? P.legL : P.legR, [
-      { y: 0, rx: 0.072, rz: 0.1, dz: 0.032 },
-      { y: 0.16, rx: 0.068, rz: 0.074, dz: 0.01 },
-      { y: HUMAN_HIP_Y, rx: 0.09, rz: 0.09 },
-    ], [boots, trousers], 6, { cx: side * 0.095, phase: 0 });
+      { y: 0, rx: 0.085, rz: 0.12, dz: 0.04 },
+      { y: 0.16, rx: 0.08, rz: 0.085, dz: 0.01 },
+      { y: HUMAN_HIP_Y, rx: 0.105, rz: 0.105 },
+    ], [boots, trousers], 5, { cx: side * 0.12, phase: Math.PI / 2 });
   }
-  // Tunic: flared hem, contrast belt around the waist pivot, chest, shoulders, collar; 8 facets.
+  // Round chubby tunic: flared hem, widest belly, contrast sash, chest/shoulders, collar; 8 facets.
   b.loft("tunic", P.body, [
-    { y: 0.62, rx: 0.25, rz: 0.19 },
-    { y: HUMAN_WAIST_Y - 0.045, rx: 0.205, rz: 0.156 },
-    { y: HUMAN_WAIST_Y + 0.045, rx: 0.207, rz: 0.157 },
-    { y: HUMAN_SHOULDER_Y - 0.03, rx: 0.218, rz: 0.148 },
-    { y: HUMAN_NECK_Y, rx: 0.095, rz: 0.085 },
+    { y: 0.46, rx: 0.27, rz: 0.22 },
+    { y: 0.68, rx: 0.31, rz: 0.25 },
+    { y: HUMAN_WAIST_Y + 0.06, rx: 0.28, rz: 0.23 },
+    { y: HUMAN_SHOULDER_Y - 0.01, rx: 0.25, rz: 0.2 },
+    { y: HUMAN_NECK_Y + 0.02, rx: 0.12, rz: 0.1 },
   ], [tunic, belt, tunic, collar], 8, { phase: Math.PI / 8 });
-  // Arms: hand + sleeve hanging from the shoulder pivot, 5 facets, slight outward roll.
+  // Short swinging arms: hand + sleeve hanging from the shoulder pivot, 5 facets, slight outward roll.
   for (const side of [-1, 1]) {
-    const x = side * 0.272;
+    const x = side * 0.345;
     b.loft(side < 0 ? "armL" : "armR", side < 0 ? P.armL : P.armR, [
-      { y: 0.8, rx: 0.042, rz: 0.046 },
-      { y: 0.95, rx: 0.05, rz: 0.052 },
-      { y: HUMAN_SHOULDER_Y + 0.02, rx: 0.07, rz: 0.07 },
-    ], [skin, sleeve], 5, { cx: x, pivotX: x, pivotY: HUMAN_SHOULDER_Y, roll: side * 0.08, phase: Math.PI / 2 });
+      { y: 0.6, rx: 0.055, rz: 0.055 },
+      { y: 0.78, rx: 0.065, rz: 0.065 },
+      { y: HUMAN_SHOULDER_Y + 0.04, rx: 0.09, rz: 0.09 },
+    ], [skin, sleeve], 5, { cx: x, pivotX: x, pivotY: HUMAN_SHOULDER_Y, roll: side * 0.1, phase: Math.PI / 2 });
   }
-  // Head: neck, jaw, cheeks, crown; 6 facets with a flat face forward.
+  // Big round Nugget head (readable on a phone): neck, jaw, cheeks, brow, crown; 10 facets, flat face forward.
   b.loft("head", P.head, [
-    { y: HUMAN_NECK_Y - 0.02, rx: 0.052, rz: 0.052 },
-    { y: 1.5, rx: 0.11, rz: 0.114, dz: 0.01 },
-    { y: 1.63, rx: 0.12, rz: 0.124, dz: 0.005 },
-    { y: 1.71, rx: 0.08, rz: 0.084 },
-  ], [skin], 6, { phase: 0 });
-  // Fuller hair hood: tilted hem (low at the back, fringe at the front), 6 facets.
-  b.loft("hair", P.head, [
-    { y: 1.565, rx: 0.136, rz: 0.142, dz: -0.016, tilt: 0.05 },
-    { y: 1.675, rx: 0.13, rz: 0.135, dz: -0.01 },
-    { y: HUMAN_MODEL_HEIGHT, rx: 0.068, rz: 0.072, dz: -0.008 },
-  ], [hair], 6, { phase: 0 });
-  // Small backpack / shoulder bag on the back: instant facing + silhouette read.
-  b.loft("backpack", P.body, [
-    { y: 1.0, rx: 0.15, rz: 0.08 },
-    { y: 1.27, rx: 0.16, rz: 0.086 },
-    { y: 1.33, rx: 0.12, rz: 0.065 },
-  ], [pack, packFlap], 4, { cz: -0.2, phase: Math.PI / 4 });
+    { y: HUMAN_NECK_Y - 0.04, rx: 0.09, rz: 0.09 },
+    { y: 1.2, rx: 0.215, rz: 0.215 },
+    { y: 1.38, rx: 0.275, rz: 0.27 },
+    { y: 1.56, rx: 0.25, rz: 0.25 },
+    { y: 1.7, rx: 0.13, rz: 0.13 },
+  ], [neck, skin], 10, { phase: 0 });
+  // Headwear: hair rim (fringe, tilted hem) + hat dome, one part (nods a bit behind the head), 10 facets.
+  b.loft("headwear", P.headwear, [
+    { y: 1.54, rx: 0.275, rz: 0.275, dz: -0.01, tilt: 0.04 },
+    { y: 1.66, rx: 0.27, rz: 0.27, dz: -0.005 },
+    { y: HUMAN_MODEL_HEIGHT, rx: 0.1, rz: 0.1, dz: -0.005 },
+  ], [hair, hat], 10, { phase: 0 });
+  // Small backpack on the back: instant facing + silhouette read, 4 facets.
+  b.loft("backpack", P.pack, [
+    { y: 0.66, rx: 0.17, rz: 0.09 },
+    { y: 0.92, rx: 0.2, rz: 0.11 },
+    { y: 1.02, rx: 0.13, rz: 0.07 },
+  ], [pack, packFlap], 4, { cz: -0.3, phase: Math.PI / 4 });
+  // Hand tool (axe) in the right fist: haft + forward-flaring blade, rotates with the right arm.
+  const handX = 0.345 + 0.045;
+  b.loft("toolHaft", P.tool, [
+    { y: 0.5, rx: 0.022, rz: 0.022 },
+    { y: 0.98, rx: 0.022, rz: 0.022 },
+  ], [wood], 4, { cx: handX, phase: Math.PI / 4 });
+  b.loft("toolBlade", P.tool, [
+    { y: 0.86, rx: 0.018, rz: 0.05, dz: 0.06 },
+    { y: 0.98, rx: 0.018, rz: 0.11, dz: 0.08 },
+  ], [blade], 4, { cx: handX, phase: Math.PI / 4 });
 
   const raw = new THREE.BufferGeometry();
   raw.setAttribute("position", new THREE.Float32BufferAttribute(b.pos, 3));
   raw.setAttribute("color", new THREE.Float32BufferAttribute(b.col, 3));
   raw.setAttribute(HUMAN_TINT_ATTRIBUTE, new THREE.Float32BufferAttribute(b.tint, 1));
   raw.setAttribute(HUMAN_PART_ATTRIBUTE, new THREE.Float32BufferAttribute(b.part, 1));
+  raw.setAttribute(HUMAN_ROLE_ATTRIBUTE_NAME, new THREE.Float32BufferAttribute(b.role, 1));
   raw.computeVertexNormals(); // non-indexed => flat facet normals
 
   const height = options.height ?? HUMAN_MODEL_HEIGHT;
@@ -240,7 +283,7 @@ export function buildHumanModel(options: HumanModelOptions = {}): BuiltHumanMode
   return { geometry, material, height, triangleCount, parts: b.parts };
 }
 
-/** Shared human material (MeshStandardMaterial, vertexColors, aTintMask tint, aPartId/aAnim limb animation). */
+/** Shared human material (MeshStandardMaterial, vertexColors, aTintMask tint, aPartId/aAnim animation, Livs-DNA colours). */
 export function createHumanMaterial(options: HumanMaterialOptions = {}): HumanMaterial {
   return new HumanMaterial(options);
 }

@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { OccupancyFlag, generateDemoSettlement, generateWorld, type SettlementLayout } from "@astro/engine-world";
+import { OccupancyFlag, Terrain, generateDemoSettlement, generateWorld, type SettlementLayout } from "@astro/engine-world";
 import {
   DAYS_PER_SEASON, DAYS_PER_YEAR, GLOBE_LANDING_SITES, SEASON_LABELS_NB, SEASON_MODIFIERS, SEASON_ORDER,
   computeSeasonState, getSeasonModifiers, seasonForYearProgress, seasonIndexForDay, type SeasonId,
-  ERA_REQUIREMENTS, GOD_POWER_COSTS, MAX_SHEEP, GOD_POWER_IDS, GOD_POWER_META, MAX_CHRONICLE_ENTRIES, TICKS_PER_DAY,
+  ERA_REQUIREMENTS, GOD_POWER_COSTS, MAX_SHEEP, NUGGET_NAMES, SIM_HZ, type AnimalKind, type AnimalSpecies, GOD_POWER_IDS, GOD_POWER_META, MAX_CHRONICLE_ENTRIES, TICKS_PER_DAY,
   createAstroSimulation, type AstroSimulation, type GodPowerId, type SimSnapshot,
 } from "../index.js";
 
@@ -154,11 +154,15 @@ describe("AstroSimulation — resources & growth", () => {
     expect(s1.resources.faith).toBeGreaterThan(s0.resources.faith);
     expect(s1.resources.food).not.toBe(s0.resources.food);
     expect(s1.population).toBeGreaterThan(s0.population);
-    sim.stepTicks(TICKS_PER_DAY * 200);
+    let sawPopulationLine = s1.chronicle.some((e) => e.category === "population");
+    for (let d = 0; d < 200; d++) {
+      sim.stepTicks(TICKS_PER_DAY);
+      if (sim.getChronicle().some((e) => e.category === "population")) sawPopulationLine = true;
+    }
     const s2 = sim.getSnapshot();
     expect(s2.population).toBe(s2.populationCap);
     expect(s2.era).toBe("stone");
-    expect(s2.chronicle.some((e) => e.category === "population")).toBe(true);
+    expect(sawPopulationLine).toBe(true);
   });
 });
 
@@ -166,7 +170,8 @@ describe("AstroSimulation — eras", () => {
   it("progresses stone → medieval → modern automatically", () => {
     const sim = createAstroSimulation({ layout: layoutA });
     const capStone = sim.populationCap;
-    sim.stepTicks(TICKS_PER_DAY * (ERA_REQUIREMENTS.medieval.minDays - 5));
+    // ERA_REQUIREMENTS.minDays is in legacy days of 10 ticks (economy is scaled with ECON_DAY_SCALE).
+    sim.stepTicks(ERA_REQUIREMENTS.medieval.minDays * 10 - 60);
     expect(sim.era).toBe("stone");
     let ticks = 0;
     while (sim.era === "stone" && ticks < 4000) { sim.stepTick(); ticks++; }
@@ -197,12 +202,12 @@ describe("AstroSimulation — eras", () => {
 });
 
 describe("AstroSimulation — god powers & chronicle", () => {
-  it("exports cheap costs and Norwegian metadata for all five powers", () => {
-    expect(GOD_POWER_IDS.length).toBe(5);
+  it("exports cheap costs and Norwegian metadata for all six powers", () => {
+    expect(GOD_POWER_IDS.length).toBe(6);
     for (const id of GOD_POWER_IDS) {
       expect(GOD_POWER_COSTS[id]).toBe(GOD_POWER_META[id].cost);
       expect(GOD_POWER_COSTS[id]).toBeGreaterThanOrEqual(8);
-      expect(GOD_POWER_COSTS[id]).toBeLessThanOrEqual(15);
+      expect(GOD_POWER_COSTS[id]).toBeLessThanOrEqual(18);
       expect(GOD_POWER_META[id].name).toMatch(NB);
     }
   });
@@ -418,6 +423,8 @@ describe("AstroSimulation — wildlife", () => {
             const ground = layout.grid.sampleHeight(a.x / ts, a.z / ts);
             expect(a.y).toBeGreaterThanOrEqual(Math.max(layout.grid.seaLevel, ground + 4) + 3.9);
             expect(a.y).toBeLessThan(Math.max(layout.grid.seaLevel, ground + 4) + 22);
+          } else if (a.species === "fish" || a.species === "whale") {
+            expect(a.state).toBe("swimming");
           } else {
             expect(onDryLand(layout, a)).toBe(true);
             expect(["grazing", "walking", "resting"]).toContain(a.state);
@@ -513,17 +520,17 @@ describe("AstroSimulation — wildlife", () => {
   it("lowering land under animals moves them safely onto dry land", () => {
     const sim = createAstroSimulation({ layout: layoutA, resources: { faith: 250 } });
     for (let i = 0; i < 10; i++) {
-      const a = sim.getAnimals().filter((x) => x.species !== "bird")[i]!;
+      const a = sim.getAnimals().filter((x) => x.species === "sheep" || x.species === "deer")[i]!;
       expect(sim.applyGodPower("lower_land", a.x, a.z).ok).toBe(true);
       for (const x of sim.getAnimals()) {
-        if (x.species === "bird") continue;
+        if (x.species !== "sheep" && x.species !== "deer") continue;
         expect(sim.isWaterTile(Math.round(x.x / ts), Math.round(x.z / ts))).toBe(false);
       }
       sim.stepTicks(25);
     }
     sim.stepTicks(200);
     for (const x of sim.getAnimals()) {
-      if (x.species === "bird") continue;
+      if (x.species !== "sheep" && x.species !== "deer") continue;
       expect(sim.isWaterTile(Math.round(x.x / ts), Math.round(x.z / ts))).toBe(false);
     }
   });
@@ -777,5 +784,269 @@ describe("GLOBE_LANDING_SITES", () => {
     expect(by.sahara).toMatchObject({ lat: 23.8, lon: 11.2, biome: "desert_oasis" });
     expect(by.kyoto).toMatchObject({ lat: 35.0, lon: 135.7, biome: "temperate_bay" });
     expect(by.patagonia).toMatchObject({ lat: -50.9, lon: -73.0, biome: "subpolar_steppe" });
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Astro v0.5 — meteor, Nugget DNA & names, calmer seasons, sea life
+// ---------------------------------------------------------------------------
+
+describe("god power: meteor", () => {
+  const impactPoint = (sim: AstroSimulation): { x: number; z: number } => {
+    const h = sim.getHumans()[0]!;
+    return { x: Math.round(h.x / ts) * ts, z: Math.round(h.z / ts) * ts };
+  };
+
+  it("costs 18, has Norwegian meta and a crater delta with a bowl and a raised rim", () => {
+    expect(GOD_POWER_COSTS.meteor).toBe(18);
+    expect(GOD_POWER_META.meteor).toMatchObject({ name: "Meteor", cost: 18, radiusTiles: 5, duration: 3.5 });
+    expect(GOD_POWER_IDS).toContain("meteor");
+    const sim = createAstroSimulation({ layout: layoutA });
+    const p = impactPoint(sim);
+    const faith = sim.getSnapshot().resources.faith;
+    const stone = sim.getSnapshot().resources.stone;
+    const r = sim.applyGodPower("meteor", p.x, p.z);
+    expect(r.ok).toBe(true);
+    expect(r.cost).toBe(18);
+    expect(sim.getSnapshot().resources.faith).toBeCloseTo(faith - 18, 6);
+    expect(sim.getSnapshot().resources.stone).toBeCloseTo(stone + 14, 6);
+    expect(r.effect).toMatchObject({ type: "meteor", duration: 3.5 });
+    expect(r.effect!.radius).toBeCloseTo(5 * ts, 9);
+    const d = r.terrainDelta!;
+    const neg = d.tileDeltas.filter((t) => t.delta < 0), pos = d.tileDeltas.filter((t) => t.delta > 0);
+    expect(neg.length).toBeGreaterThan(8);
+    expect(pos.length).toBeGreaterThan(8);
+    expect(Math.min(...neg.map((t) => t.delta))).toBeLessThanOrEqual(-1.3);
+    expect(Math.min(...neg.map((t) => t.delta))).toBeGreaterThanOrEqual(-1.4 - 1e-9);
+    const rim = Math.max(...pos.map((t) => t.delta));
+    expect(rim).toBeGreaterThanOrEqual(0.34);
+    expect(rim).toBeLessThanOrEqual(0.45);
+    const cx = d.centerX / ts, cz = d.centerZ / ts;
+    for (const t of neg) expect(Math.hypot(t.tileX - cx, t.tileZ - cz) / 5).toBeLessThan(0.66);
+    for (const t of pos) expect(Math.hypot(t.tileX - cx, t.tileZ - cz) / 5).toBeGreaterThanOrEqual(0.64);
+    expect(sim.getActiveEffects().some((e) => e.type === "meteor")).toBe(true);
+    sim.stepTicks(Math.ceil(3.5 * 20) + 1);
+    expect(sim.getActiveEffects().some((e) => e.type === "meteor")).toBe(false);
+  });
+
+  it("fails cleanly without enough faith", () => {
+    const sim = createAstroSimulation({ layout: layoutA, resources: { faith: 17 } });
+    const r = sim.applyGodPower("meteor", layoutA.center.x, layoutA.center.z);
+    expect(r).toEqual({ ok: false, reason: "insufficient_faith", power: "meteor", cost: 0 });
+  });
+
+  it("shoves Nuggets to safety without losses or anyone in water, and scares animals", () => {
+    const sim = createAstroSimulation({ layout: layoutA, resources: { faith: 250 } });
+    sim.stepTicks(60);
+    const p = impactPoint(sim);
+    const before = sim.getHumans();
+    const deerBefore = sim.getAnimals().filter((a) => a.species === "deer" || a.species === "sheep");
+    // Put a deer next to the impact via a second meteor-independent check: scare radius is radius + 6 tiles.
+    const nearDeer = deerBefore.find((a) => Math.hypot(a.x - p.x, a.z - p.z) < 11 * ts);
+    const nearHumans = before.filter((h) => Math.hypot(h.x - p.x, h.z - p.z) <= 8 * ts);
+    expect(nearHumans.length).toBeGreaterThan(0);
+    const mean = (list: readonly { x: number; z: number }[]): number => list.reduce((s, h) => s + Math.hypot(h.x - p.x, h.z - p.z), 0) / list.length;
+    const d0 = mean(nearHumans);
+    sim.applyGodPower("meteor", p.x, p.z);
+    expect(sim.getHumans().length).toBe(before.length);
+    const ids = new Set(before.map((h) => h.id));
+    for (let t = 0; t < 120; t++) {
+      sim.stepTick();
+      if (t % 10 === 0) {
+        const nowIds = new Set(sim.getHumans().map((h) => h.id));
+        for (const id of ids) expect(nowIds.has(id)).toBe(true); // nobody lost (births may add)
+        for (const h of sim.getHumans()) {
+          const tx = Math.round(h.x / ts), tz = Math.round(h.z / ts);
+          expect(sim.isWaterTile(tx, tz) && !sim.isBridgeTile(tx, tz)).toBe(false);
+          expect(sim.isWalkableTile(tx, tz)).toBe(true);
+          expect(Number.isFinite(h.y)).toBe(true);
+        }
+      }
+      if (t === 20) {
+        const after = sim.getHumans().filter((h) => nearHumans.some((n) => n.id === h.id));
+        expect(mean(after)).toBeGreaterThan(d0);
+      }
+    }
+    expect(inWaterOffBridge(layoutA, sim.getSnapshot())).toBe(0);
+    if (nearDeer) {
+      const now = sim.getAnimals().find((a) => a.id === nearDeer.id)!;
+      expect(sim.isWaterTile(Math.round(now.x / ts), Math.round(now.z / ts))).toBe(false);
+    }
+  });
+
+  it("makes sheep and deer at the impact run away", () => {
+    const sim = createAstroSimulation({ layout: layoutA, resources: { faith: 250 } });
+    const deer = sim.getAnimals().find((a) => a.species === "deer")!;
+    const sheep = sim.getAnimals().find((a) => a.species === "sheep")!;
+    for (const a of [deer, sheep]) {
+      const s = createAstroSimulation({ layout: layoutA, resources: { faith: 250 } });
+      const before = s.getAnimals().find((x) => x.id === a.id)!;
+      s.applyGodPower("meteor", before.x + 2 * ts, before.z);
+      s.stepTicks(30);
+      const after = s.getAnimals().find((x) => x.id === a.id)!;
+      expect(Math.hypot(after.x - (before.x + 2 * ts), after.z - before.z)).toBeGreaterThan(2.5 * ts);
+      expect(after.state).toBe("walking");
+      expect(s.isWaterTile(Math.round(after.x / ts), Math.round(after.z / ts))).toBe(false);
+    }
+    expect(sim.getAnimals().length).toBeGreaterThan(0);
+  });
+
+  it("writes dramatic Norwegian chronicle lines", () => {
+    const sim = createAstroSimulation({ layout: layoutA });
+    const p = impactPoint(sim);
+    sim.applyGodPower("meteor", p.x, p.z);
+    const ch = sim.getChronicle();
+    const last = ch.at(-1)!;
+    expect(last.category).toBe("god_power");
+    expect(last.text).toMatch(/meteor/i);
+    expect(last.text).toMatch(/[æøå—]|drønn|ild|krater/);
+    expect(ch.some((e) => /kastet seg unna|løp av sted/.test(e.text) && /Nugget/.test(e.text))).toBe(true);
+  });
+});
+
+describe("Nugget DNA and names", () => {
+  it("gives every Nugget dna in [0,1), a Norwegian name and distinct starting names", () => {
+    const sim = createAstroSimulation({ layout: layoutA });
+    const hs = sim.getHumans();
+    for (const h of hs) {
+      expect(h.dna).toBeGreaterThanOrEqual(0);
+      expect(h.dna).toBeLessThan(1);
+      expect(NUGGET_NAMES).toContain(h.name);
+    }
+    expect(new Set(hs.map((h) => h.name)).size).toBe(hs.length);
+    expect(NUGGET_NAMES.length).toBeGreaterThanOrEqual(24);
+    for (const n of ["Torstein", "Astrid", "Halvor", "Sigrid", "Håkon", "Sunniva", "Vilde"]) expect(NUGGET_NAMES).toContain(n);
+    expect(new Set(hs.map((h) => h.dna)).size).toBeGreaterThan(hs.length - 2);
+    sim.applyGodPower("spawn_humans", layoutA.center.x, layoutA.center.z);
+    for (const h of sim.getHumans()) expect(NUGGET_NAMES).toContain(h.name);
+  });
+
+  it("is deterministic per seed", () => {
+    const a = createAstroSimulation({ layout: layoutA, seed: 3 }), b = createAstroSimulation({ layout: layoutA, seed: 3 });
+    expect(a.getHumans().map((h) => [h.name, h.dna])).toEqual(b.getHumans().map((h) => [h.name, h.dna]));
+    const c = createAstroSimulation({ layout: layoutA, seed: 4 });
+    expect(c.getHumans().map((h) => h.dna)).not.toEqual(a.getHumans().map((h) => h.dna));
+    a.stepTicks(1500); b.stepTicks(1500);
+    expect(JSON.stringify(a.getHumans())).toBe(JSON.stringify(b.getHumans()));
+  });
+
+  it("names Nuggets in chronicle events", () => {
+    const sim = createAstroSimulation({ layout: layoutA });
+    const named: string[] = [];
+    for (let d = 0; d < 160; d++) {
+      sim.stepTicks(TICKS_PER_DAY);
+      for (const e of sim.getChronicle()) if (/Nugget/.test(e.text) && !named.includes(e.text)) named.push(e.text);
+    }
+    expect(named.length).toBeGreaterThanOrEqual(5);
+    for (const t of named) expect(NUGGET_NAMES.some((n) => t.includes(n))).toBe(true);
+    expect(named.some((t) => /Nugget-(bonden|byggeren|samleren|utforskeren) /.test(t))).toBe(true);
+  });
+});
+
+describe("calmer season pace", () => {
+  it("lasts 18–20 s per season and 72–80 s per year at 1x", () => {
+    const season = (DAYS_PER_SEASON * TICKS_PER_DAY) / SIM_HZ;
+    expect(season).toBeGreaterThanOrEqual(18);
+    expect(season).toBeLessThanOrEqual(20);
+    expect(season * 4).toBeGreaterThanOrEqual(72);
+    expect(season * 4).toBeLessThanOrEqual(80);
+    expect(DAYS_PER_YEAR).toBe(40);
+    const sim = createAstroSimulation({ layout: layoutA });
+    sim.setTimeScale(1);
+    let ticks = 0;
+    while (sim.getSeason().season === "spring") ticks += sim.step(1 / 20);
+    expect(ticks / SIM_HZ).toBeCloseTo(season, 0);
+    expect(sim.getSeason().season).toBe("summer");
+  });
+
+  it("setSeason / cycleSeason still jump instantly and keep year and resources", () => {
+    const sim = createAstroSimulation({ layout: layoutA });
+    sim.stepTicks(200);
+    const s = sim.getSnapshot();
+    expect(sim.setSeason("winter").snowCoverage).toBeGreaterThan(0.6);
+    expect(sim.cycleSeason().season).toBe("spring");
+    expect(sim.cycleSeason().season).toBe("summer");
+    const a = sim.getSnapshot();
+    expect(a.year).toBe(s.year);
+    expect(a.resources).toEqual(s.resources);
+    expect(a.season.season).toBe("summer");
+    expect(a.day).toBeGreaterThan(DAYS_PER_SEASON);
+    expect(a.day).toBeLessThanOrEqual(2 * DAYS_PER_SEASON);
+  });
+});
+
+describe("sea life: fish and whales", () => {
+  const seaAnimals = (sim: AstroSimulation) => sim.getAnimals().filter((a) => a.species === "fish" || a.species === "whale");
+
+  for (const [name, layout] of [["A", layoutA], ["B", layoutB]] as const) {
+    it("keeps fish and whales swimming in water below the surface for 500 ticks (layout " + name + ")", () => {
+      const sim = createAstroSimulation({ layout });
+      const g = layout.grid;
+      const a0 = sim.getAnimals();
+      const fish = a0.filter((a) => a.species === "fish"), whales = a0.filter((a) => a.species === "whale");
+      expect(fish.length).toBeGreaterThanOrEqual(12);
+      expect(fish.length).toBeLessThanOrEqual(16);
+      expect(whales.length).toBeGreaterThanOrEqual(2);
+      expect(whales.length).toBeLessThanOrEqual(3);
+      for (const w of whales) { expect(w.scale).toBeGreaterThanOrEqual(1.6); expect(w.scale).toBeLessThanOrEqual(2.0); }
+      const lastPhase = new Map(seaAnimals(sim).map((a) => [a.id, a.phase]));
+      const start = new Map(seaAnimals(sim).map((a) => [a.id, a]));
+      for (let t = 0; t < 500; t++) {
+        sim.stepTick();
+        for (const a of seaAnimals(sim)) {
+          const tx = Math.round(a.x / ts), tz = Math.round(a.z / ts);
+          expect(g.isWater(tx, tz)).toBe(true);
+          expect(sim.isWaterTile(tx, tz)).toBe(true);
+          expect(g.hasFlag(tx, tz, OccupancyFlag.BUILDING | OccupancyFlag.ROAD | OccupancyFlag.BRIDGE)).toBe(false);
+          const surface = g.waterSurface[tz * g.width + tx]!;
+          const bed = g.heights[tz * g.width + tx]!;
+          expect(a.state).toBe("swimming");
+          expect(a.phase).toBeGreaterThan(lastPhase.get(a.id)!);
+          lastPhase.set(a.id, a.phase);
+          if (a.species === "fish") {
+            expect(a.y).toBeLessThanOrEqual(surface - 0.2);
+            expect(surface - bed).toBeGreaterThanOrEqual(0.2);
+          } else {
+            expect(a.y).toBeLessThanOrEqual(surface + 0.1);
+            expect(a.y).toBeGreaterThanOrEqual(surface - 0.9);
+            expect(surface - bed).toBeGreaterThanOrEqual(0.7);
+          }
+          expect(Number.isFinite(a.yaw) && Number.isFinite(a.y)).toBe(true);
+        }
+      }
+      let moved = 0;
+      for (const a of seaAnimals(sim)) { const b = start.get(a.id)!; if (Math.hypot(a.x - b.x, a.z - b.z) > 1.5 * ts) moved++; }
+      expect(moved).toBeGreaterThanOrEqual(seaAnimals(sim).length - 3);
+      expect(sim.getSnapshot().animalCount).toBe(sim.getAnimals().length);
+    });
+  }
+
+  it("is fully deterministic for sea life", () => {
+    const make = (): AstroSimulation => createAstroSimulation({ layout: layoutA, seed: 21 });
+    const a = make(), b = make();
+    a.stepTicks(700); b.stepTicks(700);
+    expect(JSON.stringify(seaAnimals(a))).toBe(JSON.stringify(seaAnimals(b)));
+    expect(seaAnimals(a).length).toBeGreaterThan(0);
+  });
+
+  it("spawns fewer or no sea animals when the map has no deep water, without crashing", () => {
+    const t = new Terrain({ chunksX: 2, chunksZ: 2 });
+    const { width: w, depth: d, heights } = t.data;
+    for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) heights[z * w + x] = 1;
+    t.recomputeSlope();
+    t.rebuildWaterBodies();
+    const layout = generateDemoSettlement(t, 3);
+    const sim = createAstroSimulation({ layout });
+    expect(sim.getAnimals().filter((a) => a.species === "fish" || a.species === "whale").length).toBe(0);
+    expect(sim.getAnimals().filter((a) => a.species === "sheep").length).toBeGreaterThanOrEqual(10);
+    sim.stepTicks(200);
+    expect(sim.getSnapshot().animalCount).toBe(sim.getAnimals().length);
+  });
+
+  it("exports AnimalKind as an alias of AnimalSpecies", () => {
+    const k: AnimalKind = "whale";
+    const s: AnimalSpecies = k;
+    expect(s).toBe("whale");
   });
 });

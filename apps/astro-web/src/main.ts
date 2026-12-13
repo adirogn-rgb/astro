@@ -35,8 +35,10 @@ const TAP_SLOP_PX = 8;
 const HUD_INTERVAL = 0.15;
 
 const RETICLE_COLOR: Readonly<Record<GodPowerId, number>> = {
-  spawn_humans: 0xffd27a, bless: 0xffe08a, rain: 0x8cc8ff, raise_land: 0xc9a46a, lower_land: 0x9c7a52,
+  spawn_humans: 0xffd27a, bless: 0xffe08a, rain: 0x8cc8ff, raise_land: 0xc9a46a, lower_land: 0x9c7a52, meteor: 0xff7a3a,
 };
+/** Meteor impact: PA-style plasma core, double shock rings and low-poly smoke crown. */
+const METEOR_EXPLOSION_SCALE = 1.45;
 
 const CHRONICLE_KIND: Readonly<Record<ChronicleEntry["category"], ChronicleKind>> = {
   founding: "info", population: "good", harvest: "good", era: "era", god_power: "good", settlement: "info",
@@ -380,7 +382,7 @@ function main(): void {
   // --- God powers: reticle on hover, apply on a short tap -----------------------
   const powerRadius = (power: GodPowerId): number => {
     const ts = view.currentWorld.terrain.data.tileSize;
-    const tiles: Record<GodPowerId, number> = { spawn_humans: 2, bless: 8, rain: 12, raise_land: 4, lower_land: 4 };
+    const tiles: Record<GodPowerId, number> = { spawn_humans: 2, bless: 8, rain: 12, raise_land: 4, lower_land: 4, meteor: 5 };
     return tiles[power] * ts;
   };
   const pointers = new Map<number, { x: number; y: number; moved: number }>();
@@ -393,21 +395,29 @@ function main(): void {
     else view.setGodPowerReticle(0, 0, 1, false);
   };
 
+  /** Apply a god power at world (x, z); returns whether the simulation accepted it. */
+  const castAt = (power: GodPowerId, worldX: number, worldZ: number): boolean => {
+    if (!sim) return false;
+    const res = sim.applyGodPower(power, worldX, worldZ);
+    if (!res.ok) {
+      audio.playUiClick();
+      hud.update(hudState());
+      return false;
+    }
+    audio.playPower(power);
+    if (res.terrainDelta?.tileDeltas.length) view.applyTerrainDeltas(res.terrainDelta.tileDeltas);
+    if (power === "meteor") view.spawnExplosion(worldX, worldZ, METEOR_EXPLOSION_SCALE);
+    view.syncGodPowerEffects(sim.getActiveEffects(), sim.simTime);
+    view.updateHumans(sim.getHumans(), sim.era, 0);
+    hud.update(hudState());
+    return true;
+  };
+
   const castPower = (power: GodPowerId, clientX: number, clientY: number): void => {
     if (!sim || !isSurfaceInputZone(zoom.zoomT)) return;
     const hit = view.pickTerrainPoint(clientX, clientY);
     if (!hit) return;
-    const res = sim.applyGodPower(power, hit.x, hit.z);
-    if (!res.ok) {
-      audio.playUiClick();
-      hud.update(hudState());
-      return;
-    }
-    audio.playPower(power);
-    if (res.terrainDelta?.tileDeltas.length) view.applyTerrainDeltas(res.terrainDelta.tileDeltas);
-    view.syncGodPowerEffects(sim.getActiveEffects(), sim.simTime);
-    view.updateHumans(sim.getHumans(), sim.era, 0);
-    hud.update(hudState());
+    castAt(power, hit.x, hit.z);
   };
 
   canvas.addEventListener("pointerdown", (e) => {
@@ -456,7 +466,7 @@ function main(): void {
       sim.step(dt);
       if (sim.era !== era) applyEra(sim.era, true);
       if (zone !== "orbit") {
-        view.updateHumans(sim.getHumans(), sim.era, dt);
+        view.updateHumans(sim.getHumans(), sim.era, dt); // HumanRenderData carries dna → unique Livs-DNA per Nugget
         view.updateAnimals(sim.getAnimals(), dt);
         view.syncGodPowerEffects(sim.getActiveEffects(), sim.simTime);
       }
@@ -533,6 +543,18 @@ function main(): void {
     flyToSurface: () => zoom.flyToSurface(),
     flyToGlobe: () => zoom.flyToGlobe(),
     setViewMode, setSeason, getStats,
+    openPatchNotes: () => hud.openPatchNotes(),
+    closePatchNotes: () => hud.closePatchNotes(),
+    isPatchNotesOpen: () => hud.isPatchNotesOpen(),
+    /** Cast a meteor at world (x, z) (defaults to the village centre); returns whether it hit. */
+    castMeteor: (x?: number, z?: number): boolean => {
+      const c = view.getSettlementFocus(true).target;
+      // QA only: make sure there is enough faith for the demo cast.
+      if (sim) (sim.resources as { faith: number }).faith = Math.max(sim.resources.faith, GOD_POWER_COSTS.meteor);
+      return castAt("meteor", x ?? c.x, z ?? c.z);
+    },
+    get explosions() { return { active: view.explosions.activeCount, drawCalls: view.explosions.drawCallCount }; },
+    get animalCounts() { return { draw: view.getStats().animals, sim: (sim?.getAnimals() ?? []).reduce<Record<string, number>>((m, a) => { m[a.species] = (m[a.species] ?? 0) + 1; return m; }, {}) }; },
   };
 }
 

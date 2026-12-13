@@ -4,7 +4,7 @@
  * Pure strings, no DOM: safe in Node/tests. Every icon inherits colour via `currentColor`
  * and is decorative (`aria-hidden="true"`) — the surrounding control carries the norsk label.
  */
-import type { AstroHudResources, GodPowerUiId, HudEraId, HudSeason, HudSpeed, HudViewMode } from "./types.js";
+import type { AstroHudResources, HudPowerId, HudEraId, HudSeason, HudSpeed, HudViewMode } from "./types.js";
 
 /** Rounds to one decimal for compact path strings. */
 const r1 = (n: number): string => String(Math.round(n * 10) / 10);
@@ -65,6 +65,9 @@ export const ASTRO_ICON_PATHS = {
   rain: '<path d="M7.4 14.5h9.4a3.4 3.4 0 0 0 .5-6.8 5.4 5.4 0 0 0-10.4 1.1 2.9 2.9 0 0 0 .5 5.7z"/><path d="m8.5 17.5-1 2.5"/><path d="m12.5 17.5-1 2.5"/><path d="m16.5 17.5-1 2.5"/>',
   raise_land: '<path d="M2.5 20.5h19l-6.6-8.2-2.8 3.3-4.2-6.1z"/><path d="M17.5 9V3.2"/><path d="m15 5.6 2.5-2.4L20 5.6"/>',
   lower_land: '<path d="M2.5 13.5h4l3 5h5l3-5h4"/><path d="M12 3v8"/><path d="M9.5 8.6 12 11l2.5-2.4"/>',
+  meteor:
+    '<circle cx="15.6" cy="15.6" r="4.7"/><path d="M12.2 12.2 3.6 3.6"/><path d="M13.1 7.4 9.7 4"/><path d="M7.4 13.1 4 9.7"/>' +
+    '<path d="M14.4 14.6a1.2 1.2 0 0 0 1.2 1.2"/>',
   // ---- Kontroller ----
   chronicle: '<path d="M12 6.6C10.5 5.4 8.3 4.6 4 4.6v13c4.3 0 6.5.8 8 2 1.5-1.2 3.7-2 8-2v-13c-4.3 0-6.5.8-8 2z"/><path d="M12 6.6v13"/>',
   sound_on: '<path d="M4 9.5h3l4.5-4v13L7 14.5H4z"/><path d="M15 9.2a4 4 0 0 1 0 5.6"/><path d="M17.6 6.6a7.6 7.6 0 0 1 0 10.8"/>',
@@ -78,6 +81,9 @@ export const ASTRO_ICON_PATHS = {
   time: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   stats: '<path d="M3 20.5h18"/><path d="M6 17v-5"/><path d="M10.5 17V7"/><path d="M15 17v-7.5"/><path d="M19.5 17V4.5"/>',
   era: '<path d="M12 3.5 20 8l-8 4.5L4 8z"/><path d="m4 12 8 4.5 8-4.5"/><path d="m4 16 8 4.5 8-4.5"/>',
+  sparkles:
+    '<path d="M10 4.5c.6 3.6 2.4 5.4 6 6-3.6.6-5.4 2.4-6 6-.6-3.6-2.4-5.4-6-6 3.6-.6 5.4-2.4 6-6z"/>' +
+    '<path d="M18.5 3.5v3.4"/><path d="M16.8 5.2h3.4"/><path d="M17.6 16.2v4"/><path d="M15.6 18.2h4"/>',
   lock: '<rect x="5.5" y="10.5" width="13" height="9.5" rx="2.2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/><path d="M12 14.4v2"/>',
   // ---- Klode / overflate ----
   globe:
@@ -119,13 +125,14 @@ export const ERA_ICON: Readonly<Record<HudEraId, AstroIconName>> = {
   modern: "era_modern",
 };
 
-export const POWER_ICON: Readonly<Record<GodPowerUiId, AstroIconName>> = {
+export const POWER_ICON: Readonly<Record<HudPowerId, AstroIconName>> = {
   pointer: "pointer",
   spawn_humans: "spawn_humans",
   bless: "bless",
   rain: "rain",
   raise_land: "raise_land",
   lower_land: "lower_land",
+  meteor: "meteor",
 };
 
 /** Årstid → ikon. */

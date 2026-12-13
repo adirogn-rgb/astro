@@ -23,6 +23,12 @@ export interface Sites {
   seaPoints: { x: number; z: number }[];
   shorePoints: { x: number; z: number }[];
   center: { x: number; z: number };
+  /** Deep-enough fjord tiles for fish (tile indices) and the minimum depth they may swim in. */
+  fishTiles: number[];
+  fishMinDepth: number;
+  /** Deep water for whales (empty when the map has none). */
+  whaleTiles: number[];
+  whaleMinDepth: number;
 }
 
 function pickSpaced(list: readonly number[], count: number, spacing: number, width: number, rng: Prng): number[] {
@@ -43,6 +49,7 @@ export function collectSites(map: WalkMap, layout: SettlementLayout, rng: Prng):
   const cx = layout.centerTile.x, cz = layout.centerTile.z;
   const meadows: number[] = [], woods: number[] = [], woodsFar: number[] = [];
   const seaPoints: Sites["seaPoints"] = [], shorePoints: Sites["shorePoints"] = [];
+  const fish1: number[] = [], fish2: number[] = [], whale1: number[] = [], whale2: number[] = [];
   const nearReserved = (x: number, z: number): boolean => {
     for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) if (g.getMask(x + dx, z + dz) & RESERVED) return true;
     return false;
@@ -52,6 +59,15 @@ export function collectSites(map: WalkMap, layout: SettlementLayout, rng: Prng):
       const i = z * W + x;
       const d = Math.hypot(x - cx, z - cz);
       if (g.isWater(x, z)) {
+        if (d <= 40 && g.isNavigableBody(g.getWaterBodyId(x, z))) {
+          const depth = g.waterSurface[i]! - map.heights[i]!;
+          const clear1 = g.isWater(x + 1, z) && g.isWater(x - 1, z) && g.isWater(x, z + 1) && g.isWater(x, z - 1);
+          if (clear1 && depth >= 0.3) {
+            if (depth >= 0.6) fish1.push(i); else fish2.push(i);
+            const clear2 = g.isWater(x + 2, z) && g.isWater(x - 2, z) && g.isWater(x, z + 2) && g.isWater(x, z - 2);
+            if (clear2 && depth >= 1.0) { if (depth >= 1.6) whale1.push(i); else whale2.push(i); }
+          }
+        }
         if (d <= 40 && (x + z) % 5 === 0 && g.isNavigableBody(g.getWaterBodyId(x, z))) seaPoints.push({ x: x * ts, z: z * ts });
         continue;
       }
@@ -70,7 +86,11 @@ export function collectSites(map: WalkMap, layout: SettlementLayout, rng: Prng):
   }
   const woodList = woods.length ? woods : woodsFar.length ? woodsFar : meadows;
   const meadowList = meadows.length ? meadows : woodList;
+  const fishPick = fish1.length >= 20 ? fish1 : [...fish1, ...fish2];
+  const whalePick = whale1.length >= 20 ? whale1 : whale1.length + whale2.length >= 20 ? [...whale1, ...whale2] : [];
   return {
+    fishTiles: fishPick.length >= 6 ? fishPick : [], fishMinDepth: fish1.length >= 20 ? 0.45 : 0.25,
+    whaleTiles: whalePick, whaleMinDepth: whale1.length >= 20 ? 1.3 : 0.8,
     meadows: meadowList, meadowSites: pickSpaced(meadowList, 4, 7, W, rng),
     woods: woodList, woodSites: pickSpaced(woodList, 8, 7, W, rng),
     seaPoints, shorePoints, center: { x: cx * ts, z: cz * ts },
@@ -100,6 +120,9 @@ export interface Animal {
   // Bird orbit
   bcx: number; bcz: number; brx: number; brz: number; brot: number;
   ang: number; angSpeed: number; fig8: boolean; alt: number; flap: number; bobPhase: number;
+  /** Water animals: minimum water depth they may swim in; whale turn rate (rad/s). */
+  minDepth: number;
+  turn: number;
 }
 
 interface Flock { gx: number; gz: number; timer: number }
@@ -108,6 +131,7 @@ interface Point { x: number; z: number }
 export class AnimalSystem {
   readonly animals: Animal[] = [];
   private readonly flocks: Flock[] = [];
+  private readonly schools: Flock[] = [];
   private nextId = 1;
   private readonly ts: number;
   private readonly width: number;
@@ -121,6 +145,8 @@ export class AnimalSystem {
     this.initSheep(nSheep);
     this.initDeer(nDeer);
     this.initBirds(nBirds);
+    this.initFish(12 + ((seed >>> 7) % 5));
+    this.initWhales(2 + ((seed >>> 11) % 2));
   }
 
   // -------------------------------------------------------------------------
@@ -140,7 +166,7 @@ export class AnimalSystem {
   /** Bless: wake resting animals nearby and add 1–2 lambs (below MAX_SHEEP). Returns new animal ids. */
   bless(worldX: number, worldZ: number, radius: number, extraLambs = 0): number[] {
     for (const a of this.animals) {
-      if (a.species === "bird" || Math.hypot(a.x - worldX, a.z - worldZ) > radius) continue;
+      if ((a.species !== "sheep" && a.species !== "deer") || Math.hypot(a.x - worldX, a.z - worldZ) > radius) continue;
       if (a.state === "resting") { a.state = "grazing"; a.timer = this.rng.nextRange(2, 5); }
     }
     return this.spawnSheepNear(worldX, worldZ, 1 + (this.rng.chance(0.5) ? 1 : 0) + extraLambs, true);
@@ -164,27 +190,66 @@ export class AnimalSystem {
     return ids;
   }
 
-  /** After terrain edits: move land animals that are no longer on dry land. */
+  /** After terrain edits: move land animals off water and sea animals off new land. */
   resettle(): void {
+    const remove = new Set<Animal>();
     for (const a of this.animals) {
       if (a.species === "bird") continue;
+      if (a.species === "fish" || a.species === "whale") {
+        if (this.waterOk(a.x, a.z, a.minDepth)) continue;
+        const t = this.map.tileOf(a.x, a.z);
+        let found: { x: number; z: number } | null = null;
+        for (let r = 1; r <= 20 && !found; r++) {
+          let bd = Infinity;
+          for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) {
+            if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+            if (this.map.waterDepth(t.x + dx, t.z + dz) < a.minDepth) continue;
+            const d = dx * dx + dz * dz;
+            if (d < bd) { bd = d; found = { x: t.x + dx, z: t.z + dz }; }
+          }
+        }
+        if (found) { a.x = found.x * this.ts; a.z = found.z * this.ts; } else remove.add(a);
+        continue;
+      }
       if (this.map.isDryWorld(a.x, a.z)) continue;
       const t = this.map.tileOf(a.x, a.z);
       const s = this.map.nearestDry(t.x, t.z, 32);
       if (s) { a.x = s.x * this.ts; a.z = s.z * this.ts; a.y = this.map.surfaceY(a.x, a.z); a.state = "grazing"; a.timer = 2; a.fleeT = 0; }
     }
+    if (remove.size) for (let i = this.animals.length - 1; i >= 0; i--) if (remove.has(this.animals[i]!)) this.animals.splice(i, 1);
+  }
+
+  /** Scare sheep and deer within radius (world units) away from a point (e.g. a meteor impact). */
+  scare(worldX: number, worldZ: number, radius: number): number {
+    let n = 0;
+    for (const a of this.animals) {
+      if (a.species !== "sheep" && a.species !== "deer") continue;
+      let dx = a.x - worldX, dz = a.z - worldZ, d = Math.hypot(dx, dz);
+      if (d > radius) continue;
+      if (d < 1e-3) { const ang = a.id * 2.399963; dx = Math.cos(ang); dz = Math.sin(ang); d = 1; }
+      a.fx = dx / d; a.fz = dz / d; a.fleeT = 4; a.state = "walking";
+      n++;
+    }
+    return n;
   }
 
   update(dt: number, humans: readonly Point[], effects: readonly GodPowerEffect[]): void {
-    const cent = this.flockCentroids();
+    const cent = this.groupCentroids("sheep", this.flocks);
     for (const f of this.flocks) {
       f.timer -= dt;
       if (f.timer <= 0) { f.timer = this.rng.nextRange(25, 50); this.moveFlockGoal(f); }
     }
+    const fcent = this.groupCentroids("fish", this.schools);
+    for (const f of this.schools) {
+      f.timer -= dt;
+      if (f.timer <= 0) { f.timer = this.rng.nextRange(14, 28); this.moveSchoolGoal(f); }
+    }
     for (const a of this.animals) {
       if (a.species === "sheep") this.updateSheep(a, dt, cent);
       else if (a.species === "deer") this.updateDeer(a, dt, humans, effects);
-      else this.updateBird(a, dt);
+      else if (a.species === "bird") this.updateBird(a, dt);
+      else if (a.species === "fish") this.updateFish(a, dt, fcent);
+      else this.updateWhale(a, dt);
       if (a.scale < a.targetScale) a.scale = Math.min(a.targetScale, a.scale + dt * 0.012);
     }
   }
@@ -195,13 +260,15 @@ export class AnimalSystem {
 
   private makeAnimal(species: AnimalSpecies, x: number, z: number, group: number): Animal {
     const r = this.rng;
-    const scale = species === "sheep" ? r.nextRange(0.92, 1.1) : species === "deer" ? r.nextRange(0.95, 1.15) : r.nextRange(0.8, 1.1);
+    const scale = species === "sheep" ? r.nextRange(0.92, 1.1) : species === "deer" ? r.nextRange(0.95, 1.15)
+      : species === "whale" ? r.nextRange(1.6, 2.0) : species === "fish" ? r.nextRange(0.8, 1.2) : r.nextRange(0.8, 1.1);
     const a: Animal = {
       id: this.nextId++, species, x, y: 0, z, yaw: r.nextRange(-Math.PI, Math.PI), phase: r.nextRange(0, TWO_PI),
-      state: species === "bird" ? "flying" : "grazing", scale, targetScale: scale, group, timer: r.nextRange(1, 6),
+      state: species === "bird" ? "flying" : species === "fish" || species === "whale" ? "swimming" : "grazing", scale, targetScale: scale, group, timer: r.nextRange(1, 6),
       tx: x, tz: z, speed: (species === "sheep" ? r.nextRange(0.3, 0.45) : r.nextRange(0.7, 1.0)) * this.ts,
       fleeT: 0, fx: 0, fz: 0,
       bcx: 0, bcz: 0, brx: 0, brz: 0, brot: 0, ang: 0, angSpeed: 0, fig8: false, alt: 0, flap: 0, bobPhase: 0,
+      minDepth: 0, turn: 0,
     };
     a.y = this.map.surfaceY(x, z);
     this.animals.push(a);
@@ -277,14 +344,14 @@ export class AnimalSystem {
   // -------------------------------------------------------------------------
 
   /** Move along (dx, dz) (unit) by step, turning around obstacles; false when completely blocked. */
-  private tryMove(a: Animal, dx: number, dz: number, step: number): boolean {
+  private tryMove(a: Animal, dx: number, dz: number, step: number, water = false): boolean {
     const dir = a.id % 2 === 0 ? 1 : -1;
     for (const ang of [0, 0.6, -0.6, 1.2, -1.2, 2.0, -2.0]) {
       const c = Math.cos(ang * dir), s = Math.sin(ang * dir);
       const ux = dx * c - dz * s, uz = dx * s + dz * c;
       const nx = a.x + ux * step, nz = a.z + uz * step;
-      if (this.map.isDryWorld(nx, nz)) {
-        a.x = nx; a.z = nz; a.y = this.map.surfaceY(nx, nz);
+      if (water ? this.waterOk(nx, nz, a.minDepth) : this.map.isDryWorld(nx, nz)) {
+        a.x = nx; a.z = nz; if (!water) a.y = this.map.surfaceY(nx, nz);
         a.yaw = Math.atan2(ux, uz);
         return true;
       }
@@ -292,10 +359,10 @@ export class AnimalSystem {
     return false;
   }
 
-  private flockCentroids(): Point[] {
-    const sum = this.flocks.map(() => ({ x: 0, z: 0, n: 0 }));
-    for (const a of this.animals) if (a.species === "sheep") { const s = sum[a.group]!; s.x += a.x; s.z += a.z; s.n++; }
-    return sum.map((s, i) => (s.n ? { x: s.x / s.n, z: s.z / s.n } : { x: this.flocks[i]!.gx, z: this.flocks[i]!.gz }));
+  private groupCentroids(species: AnimalSpecies, groups: readonly Flock[]): Point[] {
+    const sum = groups.map(() => ({ x: 0, z: 0, n: 0 }));
+    for (const a of this.animals) if (a.species === species) { const s = sum[a.group]; if (s) { s.x += a.x; s.z += a.z; s.n++; } }
+    return sum.map((s, i) => (s.n ? { x: s.x / s.n, z: s.z / s.n } : { x: groups[i]!.gx, z: groups[i]!.gz }));
   }
 
   private moveFlockGoal(f: Flock): void {
@@ -314,6 +381,14 @@ export class AnimalSystem {
 
   private updateSheep(a: Animal, dt: number, cent: readonly Point[]): void {
     const ts = this.ts, f = this.flocks[a.group]!, c = cent[a.group]!;
+    if (a.fleeT > 0) {
+      a.fleeT -= dt;
+      a.state = "walking";
+      const step = a.speed * 3.2 * dt;
+      if (this.tryMove(a, a.fx, a.fz, step)) a.phase += (step / ts) * 8; else a.fleeT = 0;
+      if (a.fleeT <= 0) { a.state = "grazing"; a.timer = this.rng.nextRange(2, 5); }
+      return;
+    }
     a.timer -= dt;
     if (a.state === "walking") {
       const dx = a.tx - a.x, dz = a.tz - a.z, d = Math.hypot(dx, dz);
@@ -429,6 +504,133 @@ export class AnimalSystem {
     if (a.y < floor) a.y = floor;
     a.phase += dt * a.flap;
     a.state = "flying";
+  }
+  // -------------------------------------------------------------------------
+  // Sea life
+  // -------------------------------------------------------------------------
+
+  private waterOk(x: number, z: number, minDepth: number): boolean {
+    const t = this.map.tileOf(x, z);
+    return this.map.waterDepth(t.x, t.z) >= minDepth;
+  }
+
+  private surfaceAt(x: number, z: number): number {
+    const t = this.map.tileOf(x, z);
+    return this.map.waterSurfaceAt(t.x, t.z);
+  }
+
+  private moveSchoolGoal(f: Flock): void {
+    const tiles = this.sites.fishTiles;
+    if (!tiles.length) return;
+    for (let k = 0; k < 14; k++) {
+      const m = this.siteWorld(tiles[this.rng.nextInt(0, tiles.length - 1)]!);
+      const d = Math.hypot(m.x - f.gx, m.z - f.gz) / this.ts;
+      if (d >= 3 && d <= 12) { f.gx = m.x; f.gz = m.z; return; }
+    }
+  }
+
+  private initFish(n: number): void {
+    const S = this.sites, tiles = S.fishTiles;
+    if (!tiles.length) return;
+    const nSchools = n >= 15 ? 3 : 2;
+    const picks = pickSpaced(tiles, nSchools, 8, this.width, this.rng);
+    for (let f = 0; f < nSchools; f++) {
+      const w = this.siteWorld(picks[f % picks.length]!);
+      this.schools.push({ gx: w.x, gz: w.z, timer: this.rng.nextRange(8, 20) });
+    }
+    for (let i = 0; i < n; i++) {
+      const g = i % nSchools, sc = this.schools[g]!;
+      let placed = false;
+      for (let k = 0; k < 12 && !placed; k++) {
+        const x = sc.gx + this.rng.nextRange(-2, 2) * this.ts, z = sc.gz + this.rng.nextRange(-2, 2) * this.ts;
+        if (!this.waterOk(x, z, S.fishMinDepth)) continue;
+        const a = this.makeAnimal("fish", x, z, g);
+        a.minDepth = S.fishMinDepth;
+        a.speed = this.rng.nextRange(0.9, 1.4) * this.ts;
+        a.bobPhase = this.rng.nextRange(0, TWO_PI);
+        a.y = this.surfaceAt(x, z) - 0.35;
+        placed = true;
+      }
+    }
+  }
+
+  private initWhales(n: number): void {
+    const S = this.sites, tiles = S.whaleTiles;
+    if (!tiles.length) return;
+    const picks = pickSpaced(tiles, n, 12, this.width, this.rng);
+    for (let i = 0; i < n; i++) {
+      const w = this.siteWorld(picks[i % picks.length]!);
+      if (!this.waterOk(w.x, w.z, S.whaleMinDepth)) continue;
+      const a = this.makeAnimal("whale", w.x, w.z, 0);
+      a.minDepth = S.whaleMinDepth;
+      a.speed = this.rng.nextRange(0.8, 1.2) * this.ts;
+      a.turn = this.rng.nextRange(-0.12, 0.12);
+      a.timer = this.rng.nextRange(6, 14);
+      a.bobPhase = this.rng.nextRange(0, TWO_PI);
+      a.y = this.surfaceAt(w.x, w.z) - 0.3;
+    }
+  }
+
+  private updateFish(a: Animal, dt: number, cent: readonly Point[]): void {
+    const ts = this.ts, f = this.schools[a.group];
+    if (!f) return;
+    const c = cent[a.group]!;
+    a.timer -= dt;
+    if (a.timer <= 0) {
+      const far = Math.hypot(a.x - c.x, a.z - c.z) > 5 * ts;
+      const base: Point = far ? c : { x: f.gx, z: f.gz };
+      const jit = 3 * ts;
+      let tx = base.x + this.rng.nextRange(-jit, jit), tz = base.z + this.rng.nextRange(-jit, jit);
+      if (!this.waterOk(tx, tz, a.minDepth)) { tx = base.x; tz = base.z; }
+      a.tx = tx; a.tz = tz; a.timer = this.rng.nextRange(3, 6);
+    }
+    const dx = a.tx - a.x, dz = a.tz - a.z, d = Math.hypot(dx, dz);
+    let sx = 0, sz = 0;
+    for (const o of this.animals) {
+      if (o === a || o.species !== "fish") continue;
+      const ox = a.x - o.x, oz = a.z - o.z, od = Math.hypot(ox, oz);
+      if (od < 0.7 * ts && od > 1e-6) { sx += ox / od * (0.7 * ts - od); sz += oz / od * (0.7 * ts - od); }
+    }
+    let ux = (d > 1e-6 ? dx / d : Math.sin(a.yaw)) + sx * 1.5, uz = (d > 1e-6 ? dz / d : Math.cos(a.yaw)) + sz * 1.5;
+    const ul = Math.hypot(ux, uz) || 1; ux /= ul; uz /= ul;
+    const speed = a.speed * (d < 0.8 * ts ? 0.5 : 1);
+    const step = speed * dt;
+    if (!this.tryMove(a, ux, uz, step, true)) a.timer = 0;
+    a.phase += dt * (5 + (speed / ts) * 3);
+    a.bobPhase += dt * 0.8;
+    a.y = this.surfaceAt(a.x, a.z) - 0.35 + Math.sin(a.bobPhase) * 0.06;
+  }
+
+  private updateWhale(a: Animal, dt: number): void {
+    const ts = this.ts;
+    a.timer -= dt;
+    if (a.timer <= 0) {
+      a.timer = this.rng.nextRange(8, 16);
+      a.turn = (this.rng.chance(0.5) ? 1 : -1) * this.rng.nextRange(0.04, 0.16);
+      // Stay around the island: bend back when far from the village.
+      const dc = Math.hypot(a.x - this.sites.center.x, a.z - this.sites.center.z) / ts;
+      if (dc > 38) {
+        const back = Math.atan2(this.sites.center.x - a.x, this.sites.center.z - a.z);
+        const diff = Math.atan2(Math.sin(back - a.yaw), Math.cos(back - a.yaw));
+        a.turn = Math.sign(diff || 1) * 0.15;
+      }
+    }
+    // Look ahead; steer toward the clear side when the path ahead is shallow or land.
+    const look = 3.5 * ts;
+    const ahead = (ang: number): boolean => this.waterOk(a.x + Math.sin(a.yaw + ang) * look, a.z + Math.cos(a.yaw + ang) * look, a.minDepth);
+    let turn = a.turn;
+    if (!ahead(0)) {
+      let side = 0;
+      for (const ang of [0.5, -0.5, 1.0, -1.0, 1.6, -1.6]) if (ahead(ang)) { side = Math.sign(ang); break; }
+      turn = (side || 1) * 0.55;
+    }
+    a.yaw += turn * dt;
+    const step = a.speed * dt;
+    const nx = a.x + Math.sin(a.yaw) * step, nz = a.z + Math.cos(a.yaw) * step;
+    if (this.waterOk(nx, nz, a.minDepth)) { a.x = nx; a.z = nz; } else a.yaw += 0.6;
+    a.phase += dt * 1.3;
+    a.bobPhase += dt * 0.35;
+    a.y = this.surfaceAt(a.x, a.z) - 0.3 + 0.35 * Math.sin(a.bobPhase);
   }
 }
 

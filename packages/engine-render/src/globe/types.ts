@@ -58,6 +58,12 @@ export interface GlobeViewOptions {
   moonPeriodSec?: number;
   /** Device pixel ratio used for star point sizes. Default 1. */
   pixelRatio?: number;
+  /** Relief terrain sphere longitude segments. Default 256 (≈65k triangles). */
+  terrainWidthSegments?: number;
+  /** Relief terrain sphere latitude segments. Default terrainWidthSegments / 2. */
+  terrainHeightSegments?: number;
+  /** Number of 3D trees on the globe (clamped 600–900). Default 760. */
+  treeCount?: number;
 }
 
 export const NORDFJORD_PIN: GlobePin = { id: "nordfjord", nameNb: "Nordfjord", lat: 62.5, lon: 7.1, isHome: true, unlocked: true };

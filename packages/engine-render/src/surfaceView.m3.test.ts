@@ -64,4 +64,31 @@ describe("SurfaceView Milestone 3 API", () => {
     expect(animalRenderer.totalCount).toBe(0);
     view.dispose();
   });
+
+  it("v0.5: spawns PA explosions on the terrain, forwards Livs-DNA and renders fish + whales", () => {
+    const world = generateWorld({ seed: 11, erosionDroplets: 1000 });
+    const humanRenderer = new HumanRenderer({ maxHumans: 4 });
+    const animalRenderer = new AnimalRenderer({ maxPerSpecies: 8 });
+    const view = new SurfaceView({ world, budget: DESKTOP_RENDER_BUDGET, settlement: false, humanRenderer, animalRenderer });
+    expect(view.explosions.activeCount).toBe(0);
+    expect(view.explosions.drawCallCount).toBe(0);
+    view.spawnExplosion(30, 30, 1.45);
+    view.spawnExplosion(Number.NaN, 30);
+    expect(view.explosions.activeCount).toBe(1);
+    expect(view.explosions.drawCallCount).toBe(3);
+    expect(view.explosions.group.parent).not.toBeNull();
+    view.updateHumans([{ x: 10, z: 10, yaw: 0, walkPhase: 0, variant: 2, dna: 0.73 }, { x: 11, z: 10, yaw: 0, walkPhase: 0, variant: 2, dna: 0.12 }], "stone", 0.016);
+    expect(humanRenderer.activeCount).toBe(2);
+    view.updateAnimals([
+      { species: "fish", x: 20, y: -0.35, z: 20, yaw: 0, phase: 1, state: "swimming" },
+      { species: "whale", x: 25, y: -0.3, z: 25, yaw: 1, phase: 2, state: "swimming", scale: 1.8 },
+    ], 0.016);
+    expect(animalRenderer.getCount("fish")).toBe(1);
+    expect(animalRenderer.getCount("whale")).toBe(1);
+    expect((animalRenderer.getMesh("fish").instanceMatrix.array as Float32Array)[13]).toBeCloseTo(-0.35, 4);
+    view.clearGodPowerEffects();
+    expect(view.explosions.activeCount).toBe(0);
+    view.dispose();
+    expect(view.explosions.isDisposed).toBe(true);
+  });
 });

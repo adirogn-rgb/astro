@@ -1,38 +1,41 @@
 /**
  * Pure Norwegian (nb-NO) formatting helpers — deterministic, no Intl dependency.
  */
-import type { ChronicleUiEntry, GodPowerUiId, HudEraId, HudSpeed } from "./types.js";
+import type { ChronicleUiEntry, HudEraId, HudPowerId, HudSpeed } from "./types.js";
 
 export const HUD_ERAS: readonly HudEraId[] = ["stone", "medieval", "modern"];
 export const HUD_ERA_LABEL_NB: Readonly<Record<HudEraId, string>> = { stone: "Steinalder", medieval: "Middelalder", modern: "Moderne" };
 
 export const HUD_SPEEDS: readonly HudSpeed[] = [0, 1, 2, 4];
 
-export const GOD_POWER_IDS: readonly GodPowerUiId[] = ["pointer", "spawn_humans", "bless", "rain", "raise_land", "lower_land"];
-export const GOD_POWER_LABEL_NB: Readonly<Record<GodPowerUiId, string>> = {
+export const GOD_POWER_IDS: readonly HudPowerId[] = ["pointer", "spawn_humans", "bless", "rain", "raise_land", "lower_land", "meteor"];
+export const GOD_POWER_LABEL_NB: Readonly<Record<HudPowerId, string>> = {
   pointer: "Peiker",
   spawn_humans: "Skap mennesker",
   bless: "Velsignelse",
   rain: "Regnskur",
   raise_land: "Hev land",
   lower_land: "Senk land",
+  meteor: "Meteor",
 };
-export const GOD_POWER_HINT_NB: Readonly<Record<GodPowerUiId, string>> = {
+export const GOD_POWER_HINT_NB: Readonly<Record<HudPowerId, string>> = {
   pointer: "Panorer og se deg rundt",
   spawn_humans: "Sett ut nye mennesker",
   bless: "Gi folket ditt fremgang",
   rain: "La det regne over landet",
   raise_land: "Løft terrenget",
   lower_land: "Senk terrenget",
+  meteor: "La en glødende meteoritt styrte ned",
 };
 /** Default faith costs (override via `AstroHudState.powerCosts`). */
-export const DEFAULT_POWER_COSTS: Readonly<Record<GodPowerUiId, number>> = {
+export const DEFAULT_POWER_COSTS: Readonly<Record<HudPowerId, number>> = {
   pointer: 0,
   spawn_humans: 10,
   bless: 15,
   rain: 20,
   raise_land: 5,
   lower_land: 5,
+  meteor: 18,
 };
 
 /** Maximum number of chronicle entries the HUD renders. */

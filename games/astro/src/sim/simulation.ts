@@ -9,12 +9,12 @@ import { createPrng, hashSeed, type Prng } from "@astro/engine-core";
 import { OccupancyFlag, type SettlementLayout } from "@astro/engine-world";
 import { Chronicle, TEXT, pick } from "./chronicle.js";
 import {
-  GOD_POWER_META, RAIN_BOOST_DAYS, RAIN_FOOD_MULT, TERRAIN_POWER_HEIGHT, computeTerrainDelta,
+  GOD_POWER_META, METEOR_STONE_BONUS, RAIN_BOOST_DAYS, RAIN_FOOD_MULT, TERRAIN_POWER_HEIGHT, computeCraterDelta, computeTerrainDelta,
 } from "./godPowers.js";
 import { AnimalSystem, collectSites, type Sites } from "./animals.js";
 import { Separator, createHuman, decideNext, moveHuman, roleForId, toRenderData, type Human, type PoiSet } from "./humans.js";
 import {
-  DAYS_PER_YEAR, DEFAULT_RESOURCES, ERA_BIRTH_INTERVAL_DAYS, ERA_CAP_MULT, ERA_PRODUCTION_MULT, ERA_REQUIREMENTS,
+  DAYS_PER_YEAR, DEFAULT_RESOURCES, ECON_DAY_SCALE, ERA_BIRTH_INTERVAL_DAYS, ERA_CAP_MULT, ERA_PRODUCTION_MULT, ERA_REQUIREMENTS,
   FAITH_REGEN_PER_DAY, FIXED_DT, FOOD_PER_HUMAN_PER_DAY, MAX_FAITH, MAX_POPULATION, MAX_TICKS_PER_STEP,
   ROLE_PRODUCTION, SIM_HZ, TICKS_PER_DAY,
   type AstroSimOptions, type ChronicleCategory, type ChronicleEntry, type GodPowerEffect, type GodPowerId,
@@ -42,6 +42,7 @@ export class AstroSimulation {
   private readonly animals: AnimalSystem;
   private readonly separator = new Separator();
   private reach: Uint8Array = new Uint8Array(0);
+  private nameBase = 0;
   private readonly centerTileX: number;
   private readonly centerTileZ: number;
   private readonly baseCap: number;
@@ -88,6 +89,7 @@ export class AstroSimulation {
     const lotsBonus = Math.min(4, Math.floor(options.layout.lots.length / 6));
     const wanted = options.initialPopulation ?? 16 + (this.seed % 5) + lotsBonus;
     const n = Math.max(16, Math.min(24, Math.round(wanted)));
+    this.nameBase = this.rng.nextInt(0, 31);
     for (let i = 0; i < n; i++) this.spawnHumanAtIndex(-1, this.rng);
     this.animals = new AnimalSystem(this.map, this.sites, root.fork(0xa17a), this.seed);
     this.log("founding", pick(this.rng, TEXT.founding));
@@ -188,7 +190,7 @@ export class AstroSimulation {
     const target = this._era === "stone" ? "medieval" : "modern";
     const req = ERA_REQUIREMENTS[target];
     if (this.population >= req.population && this.res.food >= req.food && this.res.wood >= req.wood
-      && this.res.stone >= req.stone && this.totalDays >= req.minDays) {
+      && this.res.stone >= req.stone && this.totalDays * ECON_DAY_SCALE >= req.minDays) {
       this.res.wood -= req.wood * 0.5;
       this.res.stone -= req.stone * 0.5;
       this.setEra(target);
@@ -247,6 +249,19 @@ export class AstroSimulation {
         this.log("god_power", pick(this.rng, TEXT.god.rain));
         break;
       }
+      case "meteor": {
+        const delta = computeCraterDelta(worldX, worldZ, meta.radiusTiles, ts, map.width, map.depth);
+        const waterChanged = map.applyHeightDeltas(delta.tileDeltas);
+        this.resettleHumans(waterChanged);
+        this.animals.resettle();
+        this.res.stone += METEOR_STONE_BONUS;
+        const escaped = this.panicHumans(worldX, worldZ, (meta.radiusTiles + 3) * ts);
+        this.animals.scare(worldX, worldZ, (meta.radiusTiles + 6) * ts);
+        result.terrainDelta = delta;
+        if (escaped) this.log("settlement", pick(this.rng, TEXT.nugget.meteorEscape(escaped.name)));
+        this.log("god_power", pick(this.rng, TEXT.meteor));
+        break;
+      }
       case "raise_land":
       case "lower_land": {
         const dh = power === "raise_land" ? TERRAIN_POWER_HEIGHT : -TERRAIN_POWER_HEIGHT;
@@ -267,6 +282,38 @@ export class AstroSimulation {
     this.effects.push(effect);
     result.effect = { ...effect };
     return result;
+  }
+
+  /**
+   * Meteor shock: Nuggets near the impact get a small safe shove away and run off a few tiles
+   * (only onto reachable walkable tiles; nobody is hurt). Returns the closest affected human.
+   */
+  private panicHumans(ix: number, iz: number, radius: number): Human | null {
+    const map = this.map, ts = map.tileSize, W = map.width;
+    let nearest: Human | null = null, nd = Infinity;
+    for (const h of this.humans) {
+      let dx = h.x - ix, dz = h.z - iz, d = Math.hypot(dx, dz);
+      if (d > radius) continue;
+      if (d < 1e-3) { const ang = h.id * 2.399963; dx = Math.cos(ang); dz = Math.sin(ang); d = 1; }
+      const ux = dx / d, uz = dz / d;
+      for (const k of [0.8, 0.5, 0.25]) {
+        const nx = h.x + ux * k * ts, nz = h.z + uz * k * ts;
+        if (map.isWalkableWorld(nx, nz)) { h.x = nx; h.z = nz; break; }
+      }
+      h.safeX = h.x; h.safeZ = h.z; h.y = map.surfaceY(h.x, h.z);
+      h.mood = clamp01(h.mood - 0.1);
+      h.path = []; h.pathPos = 0; h.panicT = 2.5; h.intent = "idle";
+      const goalX = ix + ux * (radius + 2 * ts), goalZ = iz + uz * (radius + 2 * ts);
+      const g = map.nearestWalkable(goalX / ts, goalZ / ts, 5);
+      const cur = map.tileOf(h.x, h.z);
+      const path = g && this.reach[g.z * W + g.x] === 1 ? map.findPath(cur.x, cur.z, g.x, g.z) : null;
+      if (path && path.length) {
+        h.goal = g!.z * W + g!.x; h.path = path;
+        h.activity = h.carrying ? "carrying" : "walking";
+      } else { h.activity = "idle"; h.timer = 0.8; }
+      if (d < nd) { nd = d; nearest = h; }
+    }
+    return nearest;
   }
 
   /** After a terrain edit: put anyone on non-walkable ground back on safe land and refresh heights. */
@@ -416,7 +463,7 @@ export class AstroSimulation {
     const homes = this.pois.doors.length ? this.pois.doors : this.pois.plaza;
     const home = homes[(id - 1) % homes.length]!;
     this.nextHumanId++;
-    const h = createHuman(id, role, tx, tz, home, this.map, rng);
+    const h = createHuman(id, role, tx, tz, home, this.map, rng, this.nameBase);
     if (role === "bonde" && this.pois.farms.includes(ti)) { h.activity = "working"; h.intent = "work"; h.timer = rng.nextRange(1, 6); }
     this.humans.push(h);
     return h;
@@ -455,6 +502,7 @@ export class AstroSimulation {
 
   private updateHuman(h: Human, dt: number): void {
     if (h.blessed > 0) h.blessed = Math.max(0, h.blessed - dt / 20);
+    if (h.panicT > 0) h.panicT = Math.max(0, h.panicT - dt);
     if (h.activity === "walking" || h.activity === "carrying") {
       const done = moveHuman(h, this.map, dt);
       if (done) {
@@ -487,14 +535,15 @@ export class AstroSimulation {
     // Production.
     const eraMult = ERA_PRODUCTION_MULT[this._era];
     const rainMult = this.rainBoost > 0 ? RAIN_FOOD_MULT : 1;
-    let food = 0, wood = 0, stone = 0, faith = FAITH_REGEN_PER_DAY;
+    const S = ECON_DAY_SCALE;
+    let food = 0, wood = 0, stone = 0, faith = FAITH_REGEN_PER_DAY * S;
     for (const h of this.humans) {
-      const eff = (0.55 + 0.45 * (h.energy + h.mood) * 0.5) * eraMult;
+      const eff = (0.55 + 0.45 * (h.energy + h.mood) * 0.5) * eraMult * S;
       const p = ROLE_PRODUCTION[h.role];
       food += p.food * eff * rainMult * mods.foodMult; wood += p.wood * eff * mods.woodMult; stone += p.stone * eff; faith += p.faith * eff;
     }
     // Consumption.
-    const need = this.population * FOOD_PER_HUMAN_PER_DAY;
+    const need = this.population * FOOD_PER_HUMAN_PER_DAY * S;
     const available = this.res.food + food;
     const ratio = need > 0 ? Math.min(1, available / need) : 1;
     this.res.food = Math.max(0, available - need);
@@ -511,18 +560,30 @@ export class AstroSimulation {
       h.mood = clamp01(h.mood + (target - h.mood) * 0.1);
     }
     // Births.
-    this.daysSinceBirth++;
+    this.daysSinceBirth += S;
     if (this.daysSinceBirth >= ERA_BIRTH_INTERVAL_DAYS[this._era] && this.population < this.populationCap
       && this.res.food >= this.population * 0.6 + 12) {
       this.daysSinceBirth = 0;
       this.res.food -= 6;
       const pool = [...this.pois.plaza, ...this.pois.doors];
-      this.spawnHumanAtIndex(pool[this.rng.nextInt(0, pool.length - 1)]!, this.rng);
+      const baby = this.spawnHumanAtIndex(pool[this.rng.nextInt(0, pool.length - 1)]!, this.rng);
+      if (this.rng.chance(0.4)) this.log("population", pick(this.rng, TEXT.nugget.born(baby.name)));
     }
+    this.namedEvent();
     this.checkMilestones();
     this.wildlifeChronicle();
     if (this._day === 30) this.seasonReport(); // end of autumn: harvest report
     this.checkEraProgress();
+  }
+
+  /** Every few days a named Nugget does something worth a chronicle line. */
+  private namedEvent(): void {
+    if (this.totalDays % 4 !== 0 || !this.humans.length || !this.rng.chance(0.55)) return;
+    const h = this.humans[this.rng.nextInt(0, this.humans.length - 1)]!;
+    const T = TEXT.nugget;
+    const lines = h.role === "bonde" ? T.bonde(h.name, SEASON_ORDER[this.seasonIdx] === "autumn")
+      : h.role === "bygger" ? T.bygger(h.name) : h.role === "samler" ? T.samler(h.name) : T.utforsker(h.name);
+    this.log("settlement", pick(this.rng, lines));
   }
 
   private wildlifeChronicle(): void {
@@ -545,9 +606,9 @@ export class AstroSimulation {
 
   private seasonReport(): void {
     const s = this.yearTotals, pop = Math.max(1, this.population);
-    if (s.food > pop * 3) this.log("harvest", pick(this.rng, this.layout.docks.length && this.rng.chance(0.4) ? TEXT.fishing : TEXT.harvestGood));
-    else if (s.wood > pop * 4) this.log("harvest", pick(this.rng, TEXT.forestry));
-    else if (s.stone > pop * 3) this.log("harvest", pick(this.rng, TEXT.quarry));
+    if (s.food > pop * 3 * ECON_DAY_SCALE) this.log("harvest", pick(this.rng, this.layout.docks.length && this.rng.chance(0.4) ? TEXT.fishing : TEXT.harvestGood));
+    else if (s.wood > pop * 4 * ECON_DAY_SCALE) this.log("harvest", pick(this.rng, TEXT.forestry));
+    else if (s.stone > pop * 3 * ECON_DAY_SCALE) this.log("harvest", pick(this.rng, TEXT.quarry));
     else if (s.food < 0) this.log("harvest", pick(this.rng, TEXT.leanSeason));
     this.yearTotals = { food: 0, wood: 0, stone: 0 };
   }

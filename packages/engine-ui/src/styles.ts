@@ -610,6 +610,17 @@ export const ASTRO_HUD_CSS = `
 @media (max-width: 479px) {
   .astro-ui-power-label-full { display: none; }
   .astro-ui-power-label-short { display: inline; }
+  /* Sju krefter på ~370 px: ca. 48–52 px per knapp, ≥ 44 px trykkflate, aldri orddeling eller kutting. */
+  .astro-ui .astro-ui-powers { gap: 2px; padding: 4px; }
+  .astro-ui .astro-ui-power { min-width: 44px; padding: 6px 1px 5px; }
+  .astro-ui .astro-ui-power-label { font-size: 10px; letter-spacing: 0; }
+  .astro-ui .astro-ui-power-cost { font-size: 9.5px; letter-spacing: 0; }
+}
+/* 480–599 px: sju fulle navn rekker ikke, så korte etiketter brukes til dokken har plass (fra 600 px). */
+@media (min-width: 480px) and (max-width: 599px) {
+  .astro-ui-power-label-full { display: none; }
+  .astro-ui-power-label-short { display: inline; }
+  .astro-ui .astro-ui-power { min-width: 44px; padding: 6px 2px 5px; }
 }
 .astro-ui-power-cost {
   font-size: 10px;
@@ -638,7 +649,112 @@ export const ASTRO_HUD_CSS = `
   background: var(--aui-gold-hi);
   box-shadow: 0 0 8px var(--aui-gold);
 }
+/* Meteor: varm glør (rød-rav) i stedet for gull når den er valgt. */
+.astro-ui-power[data-power="meteor"] .astro-ui-power-icon { color: #f4b08a; }
+.astro-ui-power[data-power="meteor"].is-active {
+  background: linear-gradient(180deg, rgba(240, 120, 64, 0.3), rgba(229, 91, 52, 0.09));
+  border-color: rgba(255, 160, 110, 0.66);
+  box-shadow: 0 0 0 1px rgba(255, 150, 100, 0.5), 0 0 18px -2px rgba(240, 110, 60, 0.6), inset 0 1px 0 rgba(255, 220, 190, 0.26);
+}
+.astro-ui-power[data-power="meteor"].is-active .astro-ui-power-icon { color: #ffc29c; filter: drop-shadow(0 0 7px rgba(255, 130, 80, 0.7)); }
+.astro-ui-power[data-power="meteor"].is-active .astro-ui-power-label { color: #ffc29c; }
+.astro-ui-power[data-power="meteor"].is-active::after { background: #ffb084; box-shadow: 0 0 8px rgba(255, 120, 70, 0.9); }
 .astro-ui-power.is-unaffordable .astro-ui-power-icon, .astro-ui-power.is-unaffordable .astro-ui-power-label { opacity: 0.55; }
+
+/* ---------- «Hva er nytt» (oppdateringslogg) ---------- */
+.astro-ui-menu-action.astro-ui-news-btn { grid-column: 1 / -1; }
+.astro-ui-news-badge, .astro-ui-news-version, .astro-ui-news-entry-version {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(243, 206, 136, 0.42);
+  background: var(--aui-gold-bg);
+  color: var(--aui-gold-hi);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.astro-ui-news {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--aui-safe-t) var(--aui-safe-r) var(--aui-safe-b) var(--aui-safe-l);
+  background: radial-gradient(ellipse at 50% 40%, rgba(8, 10, 15, 0.5), rgba(5, 7, 11, 0.78));
+  -webkit-backdrop-filter: blur(5px);
+  backdrop-filter: blur(5px);
+  pointer-events: auto;
+  touch-action: manipulation;
+  animation: aui-fade-in 260ms var(--aui-ease) both;
+}
+.astro-ui-news-card {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 460px);
+  max-height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 22px;
+  border-color: rgba(243, 206, 136, 0.34);
+  background-color: var(--aui-glass-strong);
+  box-shadow: var(--aui-spec), 0 0 0 1px rgba(243, 206, 136, 0.08), 0 24px 60px -18px rgba(3, 4, 8, 0.8);
+  animation: aui-pop-in 340ms var(--aui-spring) both;
+}
+.astro-ui-news-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 16px 10px 10px 18px; }
+.astro-ui-news-head-text { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; min-width: 0; }
+.astro-ui-news-title { margin: 0; font-size: 19px; font-weight: 750; line-height: 1.2; letter-spacing: -0.005em; color: var(--aui-fg); text-shadow: var(--aui-text-shadow); }
+.astro-ui-news-close { display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; color: var(--aui-dim); flex: 0 0 auto; }
+.astro-ui-news-close .astro-ui-icon { width: 18px; height: 18px; }
+.astro-ui-news-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 2px 18px 12px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 245, 224, 0.28) transparent;
+}
+.astro-ui-news-entry + .astro-ui-news-entry { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--aui-edge); }
+.astro-ui-news-entry-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0 0 6px; font-size: 14px; font-weight: 700; color: var(--aui-fg); }
+.astro-ui-news-entry:not(.is-latest) .astro-ui-news-entry-head { font-size: 13px; color: var(--aui-dim); }
+.astro-ui-news-entry:not(.is-latest) .astro-ui-news-entry-version { background: rgba(255, 245, 224, 0.06); border-color: var(--aui-edge); color: var(--aui-dim); }
+.astro-ui-news-entry-date { font-size: 11.5px; font-weight: 500; color: var(--aui-mute); }
+.astro-ui-news-list { margin: 0; padding: 0 0 0 18px; display: grid; gap: 6px; font-size: 13.5px; line-height: 1.42; color: var(--aui-fg); }
+.astro-ui-news-list li::marker { color: var(--aui-gold); }
+.astro-ui-news-entry:not(.is-latest) .astro-ui-news-list { font-size: 12.5px; color: var(--aui-dim); }
+.astro-ui-news-foot { padding: 10px 18px 16px; border-top: 1px solid var(--aui-edge); }
+.astro-ui .astro-ui-news-play {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 18px;
+  border-radius: 15px;
+  border: 1px solid rgba(255, 226, 168, 0.7);
+  background: linear-gradient(180deg, var(--aui-gold-hi), var(--aui-gold));
+  color: var(--aui-gold-ink);
+  font-size: 15px;
+  font-weight: 750;
+  letter-spacing: 0.01em;
+  box-shadow: inset 0 1px 0 rgba(255, 250, 235, 0.6), 0 8px 22px -10px rgba(229, 181, 103, 0.8);
+}
+@keyframes aui-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@media (max-height: 480px) {
+  .astro-ui-news-head { padding-top: 10px; padding-bottom: 4px; }
+  .astro-ui-news-title { font-size: 16px; }
+  .astro-ui-news-foot { padding-top: 8px; padding-bottom: 10px; }
+}
+@media (hover: hover) and (pointer: fine) {
+  .astro-ui .astro-ui-news-play:hover { filter: brightness(1.06); transform: translateY(-1px); }
+  .astro-ui-news-close:hover { background-color: rgba(255, 245, 224, 0.08); color: var(--aui-fg); }
+}
 .astro-ui-power.is-unaffordable .astro-ui-power-cost { color: var(--aui-warn); font-weight: 700; }
 
 /* ---------- Animasjoner ---------- */
@@ -917,6 +1033,7 @@ export const ASTRO_HUD_CSS = `
     --aui-gold-hi: #ffe2a8;
   }
   .astro-ui-panel, .astro-ui-pill { background-image: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .astro-ui-news { background: rgba(0, 0, 0, 0.88); -webkit-backdrop-filter: none; backdrop-filter: none; }
   .astro-ui-power.is-active, .astro-ui-seg button.is-active, .astro-ui .astro-ui-season-opt.is-active { border-width: 2px; }
   .astro-ui .astro-ui-season-btn, .astro-ui .astro-ui-view-btn { background-image: none; -webkit-backdrop-filter: none; backdrop-filter: none; border-color: var(--aui-edge); }
   .astro-ui .astro-ui-season-opt { border-color: var(--aui-edge); }
@@ -934,6 +1051,10 @@ export const ASTRO_HUD_CSS = `
     border-color: Highlight;
   }
   .astro-ui-svg { stroke: currentColor; }
+  .astro-ui-power[data-power="meteor"].is-active { background: Highlight; color: HighlightText; border-color: Highlight; box-shadow: none; }
+  .astro-ui-power[data-power="meteor"].is-active .astro-ui-power-icon, .astro-ui-power[data-power="meteor"].is-active .astro-ui-power-label { color: HighlightText; filter: none; }
+  .astro-ui-news-card { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
+  .astro-ui .astro-ui-news-play { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
 }
 @media (prefers-reduced-motion: reduce) {
   .astro-ui *, .astro-ui *::before, .astro-ui *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }

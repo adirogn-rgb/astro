@@ -24,6 +24,7 @@ export {
   createAtmosphereMaterial,
   createMoonMaterial,
   createStarMaterial,
+  createWaterMaterial,
   GLOBE_SHADER_SOURCES,
   GLOBE_NOISE_GLSL,
 } from "./globeMaterial.js";
@@ -35,6 +36,7 @@ export type {
   AtmosphereShaderMaterial,
   MoonShaderMaterial,
   StarShaderMaterial,
+  WaterShaderMaterial,
 } from "./globeMaterial.js";
 
 export {
@@ -44,6 +46,43 @@ export {
   GLOBE_ATMOSPHERE_RADIUS,
   GLOBE_MOON_DISTANCE,
   GLOBE_MOON_RADIUS,
+  GLOBE_MAX_DRAW_CALLS,
+  GLOBE_EXPLOSION_SCALE,
 } from "./globeView.js";
+
+export {
+  GLOBE_RELIEF,
+  terrainRadiusFromElevation,
+  terrainRadiusAt,
+  sampleElevation,
+  buildReliefSphereGeometry,
+  reliefStats,
+} from "./terrainRelief.js";
+
+export {
+  GLOBE_TREE_COUNT,
+  GLOBE_TREE_MIN,
+  GLOBE_TREE_MAX,
+  GLOBE_TREE_HEIGHT,
+  GLOBE_SETTLEMENT_UNIT,
+  createGlobeTreeGeometry,
+  placeGlobeTrees,
+  seasonalTreeColor,
+  createSettlementGeometry,
+  createSettlementGlowTexture,
+  createGlobeFeatureMeshes,
+  applyTreeSeason,
+  nightFactorAt,
+} from "./globeFeatures.js";
+export type { GlobeTreeInstance, GlobeFeatureMeshes } from "./globeFeatures.js";
+
+export {
+  ExplosionVfxManager,
+  EXPLOSION_MAX_ACTIVE,
+  EXPLOSION_SMOKE_PUFFS,
+  EXPLOSION_MAX_DRAW_CALLS,
+  EXPLOSION_DURATION,
+} from "./explosionVfx.js";
+export type { ExplosionVfxOptions } from "./explosionVfx.js";
 
 export { composeShaderForValidation, resolveShaderIncludes } from "./shaderValidation.js";

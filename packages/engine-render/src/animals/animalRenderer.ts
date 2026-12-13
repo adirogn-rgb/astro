@@ -1,18 +1,18 @@
 /**
  * Instanced animal renderer: one THREE.InstancedMesh per species (sheep, deer,
- * bird) => at most 3 draw calls, 0 when idle (empty meshes are hidden).
+ * bird, fish, whale) => at most 5 draw calls, 0 when idle (empty meshes are hidden).
  * Per-instance aAnim = vec4(phase, moveAmp, grazeAmp, flapAmp) drives the
  * shader animation (see animalMaterial.ts). Zero per-frame allocations.
  * Owner: Astro 3D & Modeller.
  */
 import * as THREE from "three";
-import { ANIMAL_ANIM_ATTRIBUTE, ANIMAL_SPECIES, AnimalMaterial, createFallbackAnimalGeometry, type AnimalSpecies } from "./animalMaterial.js";
+import { ANIMAL_ANIM_ATTRIBUTE, ANIMAL_SPECIES, AQUATIC_SPECIES, AnimalMaterial, createFallbackAnimalGeometry, type AnimalSpecies } from "./animalMaterial.js";
 import type { HeightQuery } from "../humans/humanRenderer.js";
 
 export interface AnimalRenderState {
   species: AnimalSpecies;
   x: number;
-  /** World height; used by birds only (land animals stand on heightAt(x, z)). */
+  /** World height; used by birds, fish and whales (land animals stand on heightAt(x, z)). */
   y: number;
   z: number;
   /** Heading in radians around +Y (0 = facing +Z). */
@@ -44,7 +44,7 @@ export interface AnimalRendererOptions {
 }
 
 export const ANIMAL_MAX_PER_SPECIES = 128;
-export const ANIMAL_MAX_DRAW_CALLS = 3;
+export const ANIMAL_MAX_DRAW_CALLS = 5;
 
 /**
  * Map species + state onto out[offset..offset+3] = (phase, moveAmp, grazeAmp, flapAmp).
@@ -53,7 +53,13 @@ export const ANIMAL_MAX_DRAW_CALLS = 3;
 export function resolveAnimalAnim(species: AnimalSpecies, state: string | undefined, phase: number, out: Float32Array | number[], offset = 0): void {
   const ph = Number.isFinite(phase) ? phase : 0;
   let move = 0, graze = 0, flap = 0;
-  if (species === "bird") {
+  if (AQUATIC_SPECIES.has(species)) {
+    switch (state) {
+      case "idle": case "resting": case "floating": move = 0.35; break;
+      case "fleeing": case "darting": move = 1.4; break;
+      default: move = 1; break;
+    }
+  } else if (species === "bird") {
     switch (state) {
       case "gliding": case "soaring": flap = 0.22; break;
       case "idle": case "perched": case "landed": case "resting": flap = 0; break;
@@ -116,7 +122,7 @@ export class AnimalRenderer {
       this.group.add(mesh);
       return { mesh, anim, count: 0 };
     };
-    this.slots = { sheep: make("sheep"), deer: make("deer"), bird: make("bird") };
+    this.slots = { sheep: make("sheep"), deer: make("deer"), bird: make("bird"), fish: make("fish"), whale: make("whale") };
   }
 
   getMesh(species: AnimalSpecies): THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshStandardMaterial> {
@@ -128,28 +134,30 @@ export class AnimalRenderer {
   }
 
   get totalCount(): number {
-    return this.slots.sheep.count + this.slots.deer.count + this.slots.bird.count;
+    let n = 0;
+    for (const sp of ANIMAL_SPECIES) n += this.slots[sp].count;
+    return n;
   }
 
-  /** Draw calls this frame: one per species with at least one instance (max 3). */
+  /** Draw calls this frame: one per species with at least one instance (max 5). */
   get drawCallCount(): number {
-    return (this.slots.sheep.count > 0 ? 1 : 0) + (this.slots.deer.count > 0 ? 1 : 0) + (this.slots.bird.count > 0 ? 1 : 0);
+    let n = 0;
+    for (const sp of ANIMAL_SPECIES) if (this.slots[sp].count > 0) n++;
+    return n;
   }
 
-  /** Upload all animals. heightAt is queried once per land animal (sheep, deer), never for birds. */
+  /** Upload all animals. heightAt is queried once per land animal (sheep, deer), never for birds, fish or whales. */
   update(animals: readonly AnimalRenderState[], heightAt: HeightQuery): void {
     if (this.disposed) return;
     const s = this.slots;
-    s.sheep.count = 0;
-    s.deer.count = 0;
-    s.bird.count = 0;
+    for (const sp of ANIMAL_SPECIES) s[sp].count = 0;
     for (let i = 0; i < animals.length; i++) {
       const a = animals[i]!;
       const slot = s[a.species];
       if (!slot || slot.count >= this.maxPerSpecies) continue;
       const k = slot.count++;
       let y: number;
-      if (a.species === "bird") y = a.y;
+      if (a.species === "bird" || AQUATIC_SPECIES.has(a.species)) y = a.y;
       else y = heightAt(a.x, a.z);
       this.pos.set(a.x, Number.isFinite(y) ? y : 0, a.z);
       this.euler.set(0, Number.isFinite(a.yaw) ? a.yaw : 0, 0);

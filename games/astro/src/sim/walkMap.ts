@@ -93,6 +93,17 @@ export class WalkMap {
     if (this.grid.hasFlag(x, z, OccupancyFlag.BUILDING)) return false;
     return this.water[i] === 0 || !Number.isNaN(this.deck[i]!);
   }
+  /** Water depth (surface - bed) at a tile, or -1 when not water / out of bounds. */
+  waterDepth(x: number, z: number): number {
+    const i = this.index(x, z);
+    if (i < 0 || this.water[i] === 0) return -1;
+    return this.waterLevel[i]! - this.heights[i]!;
+  }
+  /** Water surface height at a tile (sea level on land). */
+  waterSurfaceAt(x: number, z: number): number {
+    const i = this.index(x, z);
+    return i < 0 ? this.grid.seaLevel : this.waterLevel[i]!;
+  }
   /** Dry land (not water, not a building). Bridges over water are not "dry". */
   isDry(x: number, z: number): boolean {
     const i = this.index(x, z);

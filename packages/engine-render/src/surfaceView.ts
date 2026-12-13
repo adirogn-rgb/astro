@@ -28,6 +28,10 @@ import {
 import { GodPowerVfxRenderer, type GodPowerVfxKind } from "./humans/godPowerVfx.js";
 import type { HumanActivity, HumanRenderer, HumanRenderState } from "./humans/humanRenderer.js";
 import type { AnimalRenderer, AnimalRenderState } from "./animals/animalRenderer.js";
+import { ExplosionVfxManager } from "./globe/explosionVfx.js";
+
+/** World units of explosion radius per unit of spawnExplosion scale, per tile (≈ meteor crater footprint at 1.45). */
+export const SURFACE_EXPLOSION_TILE_SCALE = 5;
 
 /** Plain human data accepted by SurfaceView.updateHumans (structurally matches game-astro HumanRenderData). */
 export interface SurfaceHumanInput {
@@ -42,6 +46,8 @@ export interface SurfaceHumanInput {
   activity?: HumanActivity | string;
   /** Per-person look variant (clothing/hair). */
   variant?: number;
+  /** Livs-DNA seed in [0, 1) (game-astro HumanRenderData.dna): unique height, build, skin, hair and hat. */
+  dna?: number;
 }
 
 /** Plain animal data accepted by SurfaceView.updateAnimals (structurally matches game-astro AnimalRenderData). */
@@ -58,7 +64,7 @@ export interface SurfaceAnimalInput {
 }
 
 const HUMAN_ACTIVITY_SET: ReadonlySet<string> = new Set(["idle", "walking", "working", "carrying", "resting"]);
-const ANIMAL_SPECIES_SET: ReadonlySet<string> = new Set(["sheep", "deer", "bird"]);
+const ANIMAL_SPECIES_SET: ReadonlySet<string> = new Set(["sheep", "deer", "bird", "fish", "whale"]);
 
 /** Active god-power effect (structurally matches game-astro GodPowerEffect). */
 export interface SurfaceGodPowerEffect {
@@ -216,6 +222,7 @@ export class SurfaceView implements SceneView {
     if (this.humanR) this.scene.add(this.humanR.mesh);
     if (this.animalR) this.scene.add(this.animalR.group);
     this.scene.add(this.vfx.group);
+    this.scene.add(this.explosions.group);
     this.seasonalWeather.attach(this.scene);
   }
 
@@ -405,6 +412,19 @@ export class SurfaceView implements SceneView {
 
   private readonly heightQuery = (x: number, z: number): number => this.getTerrainHeightAt(x, z);
 
+  /** Planetary Annihilation-style explosions (plasma core, double shock rings, low-poly smoke): 3 draw calls while alive, 0 idle. */
+  readonly explosions = new ExplosionVfxManager({ seed: 0x5eed });
+  private readonly explosionPos = new THREE.Vector3();
+  private readonly explosionUp = new THREE.Vector3(0, 1, 0);
+
+  /** Spawn a PA-style shockwave + smoke-cloud explosion on the terrain at world (x, z), along the up normal. */
+  spawnExplosion(worldX: number, worldZ: number, scale = 1.35): void {
+    if (!Number.isFinite(worldX) || !Number.isFinite(worldZ)) return;
+    const ts = this.world.terrain.data.tileSize;
+    this.explosionPos.set(worldX, this.getTerrainHeightAt(worldX, worldZ), worldZ);
+    this.explosions.spawnExplosion(this.explosionPos, this.explosionUp, Math.max(0.05, scale) * SURFACE_EXPLOSION_TILE_SCALE * ts);
+  }
+
   /** Push the simulation's humans to the instanced renderer (no-op without a humanRenderer). */
   updateHumans(humans: readonly SurfaceHumanInput[], era: string, dtSeconds = 0): void {
     if (!this.humanR) return;
@@ -418,6 +438,7 @@ export class SurfaceView implements SceneView {
       if (h.role !== undefined) st.role = h.role; else delete st.role;
       if (h.activity !== undefined && HUMAN_ACTIVITY_SET.has(h.activity)) st.activity = h.activity as HumanActivity; else delete st.activity;
       if (h.variant !== undefined) st.variant = h.variant; else delete st.variant;
+      if (h.dna !== undefined && Number.isFinite(h.dna)) st.dna = h.dna; else delete st.dna;
       ys[i] = h.y !== undefined && Number.isFinite(h.y) ? h.y : this.getTerrainHeightAt(h.x, h.z);
     }
     // HumanRenderer queries ground once per human, in order: serve the simulation heights (bridge decks).
@@ -474,6 +495,7 @@ export class SurfaceView implements SceneView {
   /** Remove all VFX + reticle (e.g. on "Ny verden"). */
   clearGodPowerEffects(): void {
     this.vfx.clear();
+    this.explosions.clear();
     this.vfx.setReticle(0, 0, 1, false);
     this.seenEffects.clear();
   }
@@ -656,6 +678,7 @@ export class SurfaceView implements SceneView {
     }
     if (this.materialsActive && this.waterMat instanceof materials.WaterMaterial) materials.updateWaterTime(this.waterMat, frame.elapsedSeconds);
     this.vfx.update(dt, this.heightQuery);
+    this.explosions.update(dt);
     if (this.seasonalWeather.points.visible) {
       if (this.atmo) this.seasonalWeather.setWeatherState(this.atmo.getState());
       this.weatherCenter.set(target.x, this.getTerrainHeightAt(target.x, target.z), target.z);
@@ -692,6 +715,7 @@ export class SurfaceView implements SceneView {
     this.seasonalWeather.dispose();
     this.disposeWorld();
     this.vfx.dispose();
+    this.explosions.dispose();
     this.humanR?.dispose();
     this.animalR?.dispose();
     this.atmo?.dispose();

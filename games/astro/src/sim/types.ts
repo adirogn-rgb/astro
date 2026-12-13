@@ -11,8 +11,14 @@ export const SIM_HZ = 20;
 export const FIXED_DT = 1 / SIM_HZ;
 /** Max ticks run by one AstroSimulation.step call (spiral-of-death guard). */
 export const MAX_TICKS_PER_STEP = 40;
-/** Ticks per in-game day (0.5 sim-seconds). */
-export const TICKS_PER_DAY = 10;
+/** Ticks per in-game day (1.9 sim-seconds): 10 days per season = 19 s, 40 days per year = 76 s at 1x. */
+export const TICKS_PER_DAY = 38;
+/**
+ * Economy scale: one day lasts TICKS_PER_DAY/10 "legacy days" (0.5 s). Per-day production, consumption,
+ * faith regeneration and birth/era timers are multiplied by this so real-time pacing stays the same
+ * while seasons last ~19 s (76 s per year at 1x).
+ */
+export const ECON_DAY_SCALE = TICKS_PER_DAY / 10;
 /** Days per in-game year: 4 seasons x 10 days ("day" runs 1..DAYS_PER_YEAR = 40). */
 export const DAYS_PER_YEAR = DAYS_PER_SEASON * 4;
 /** Chronicle ring-buffer size. */
@@ -28,14 +34,16 @@ export type HumanState = "walking" | "working" | "resting";
 /** Fine-grained activity (drives animation): carrying = walking with cargo. */
 export type HumanActivity = "idle" | "walking" | "working" | "carrying" | "resting";
 
-export type AnimalSpecies = "sheep" | "deer" | "bird";
-export type AnimalState = "grazing" | "walking" | "flying" | "resting";
+export type AnimalSpecies = "sheep" | "deer" | "bird" | "fish" | "whale";
+/** Alias of AnimalSpecies for renderers. */
+export type AnimalKind = AnimalSpecies;
+export type AnimalState = "grazing" | "walking" | "flying" | "resting" | "swimming";
 /** Max sheep (natural + blessed lambs). */
 export const MAX_SHEEP = 24;
 export const MAX_DEER = 14;
 
-export type GodPowerId = "spawn_humans" | "bless" | "rain" | "raise_land" | "lower_land";
-export const GOD_POWER_IDS: readonly GodPowerId[] = ["spawn_humans", "bless", "rain", "raise_land", "lower_land"];
+export type GodPowerId = "spawn_humans" | "bless" | "rain" | "raise_land" | "lower_land" | "meteor";
+export const GOD_POWER_IDS: readonly GodPowerId[] = ["spawn_humans", "bless", "rain", "raise_land", "lower_land", "meteor"];
 
 export type ChronicleCategory = "founding" | "population" | "harvest" | "era" | "god_power" | "settlement";
 
@@ -67,6 +75,10 @@ export interface HumanRenderData {
   activity: HumanActivity;
   /** Deterministic look variant 0..7 (hair / skin / clothes). */
   variant: number;
+  /** Deterministic life DNA in [0, 1). */
+  dna: number;
+  /** Charming Norwegian Nugget name. */
+  name: string;
 }
 
 /** Render-facing animal state. */
